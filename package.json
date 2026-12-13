@@ -1,0 +1,9 @@
+{
+  "name": "opencode-desktop-pr-monitor",
+  "version": "0.1.1",
+  "type": "module",
+  "exports": {
+    ".": "./dist/server.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  }
+}
