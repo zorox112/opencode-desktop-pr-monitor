@@ -29,7 +29,7 @@ Tested with **OpenCode Desktop 2.4.2 on macOS**. Install [GitHub CLI](https://cl
 
 ## Using the monitor
 
-Ask the agent to create a PR or push a fix. A compact summary appears above the composer when this chat has at least one tracked PR. Click it for the table, countdown and refresh button. Hover, focus or tap a clipped title to read it in full. Find **PR Monitor** in the command palette to move the summary to the header or back.
+Ask the agent to create a PR or push a fix. A compact summary appears above the composer when this chat has at least one tracked PR. Click it for the table, countdown and refresh button. **Click the PR number ↗** to open the PR in your default browser. Hover, focus or tap a clipped title to read it in full. Find **PR Monitor** in the command palette to move the summary to the header or back.
 
 | Indicator | Meaning |
 | --- | --- |
@@ -46,22 +46,24 @@ With a [Session Tree](https://github.com/zorox112/opencode-desktop-session-tree)
 
 - The server observes completed OpenCode tool calls. For GitHub.com it recognizes a direct `gh pr create` with a single PR URL, a successful `github_create_pull_request` MCP receipt, and a `git push` that advances an existing branch. A push must match **one** open PR by repository, branch and new commit. Run each mutation as its own foreground command.
 - A new fork starts empty. If it pushes a fix to a parent's PR, both chats keep the PR. Reading a PR, pasting a link, checking out a branch, a failed command or an ambiguous result adds nothing.
-- Tracking starts after installation. There is no repository-wide search, history scan or detection of commands run in an unrelated terminal.
+- Tracking starts after installation. The plugin never discovers PRs from chat history, a repository-wide search or commands run in an unrelated terminal.
 
 ### Agent comments and data
 
-Status comes from the review service. The server calls OpenCode's [stateless text generation API](https://opencode.ai/docs/build/plugins/server/#generate-experimental) on a new status, revision, CI attempt or change of the displayed unresolved issue. The table shows **Agent is processing** until the current result arrives. An unchanged refresh consumes no model tokens. Calls create no chats, messages or tools, and post nothing to the PR.
+The review service determines the status. The server calls OpenCode's [stateless text generation API](https://opencode.ai/docs/build/plugins/server/#generate-experimental) **once for the first status and then only when the displayed status changes**. A new commit, a CI rerun, an edited review thread, manual refresh or reload of the plugin does not trigger another analysis if the status stays the same. A failed → running → failed sequence counts as two transitions if both are observed.
 
-The configured model receives the title and status, and where applicable, the first unresolved review excerpt or a bounded failure annotation and matching file patch. The conversation is not sent. The plugin stores chat links, the latest status and the latest comment in OpenCode storage. If generation fails, CI tracking continues.
+The table shows **Agent is processing** until the result arrives. The model receives the title and status, and where applicable, the first unresolved review excerpt or a bounded failure annotation and matching file patch. Generation creates no chats, messages or tool calls and posts nothing to the PR. If it fails, CI tracking continues.
 
-By default OpenCode picks the model. To choose another, replace the plugin string in the global `plugins` array with:
+**Optional task context.** To include the user's request immediately preceding PR creation and the request behind the latest confirmed fix (including in a fork), replace the plugin string in the global `plugins` array with:
 
 ```json
 {
   "package": "github:zorox112/opencode-desktop-pr-monitor#stable",
-  "options": { "model": { "providerID": "your-provider", "id": "your-model" } }
+  "options": { "taskContext": true }
 }
 ```
+
+Only linked chats are read, and only when generating a comment. Up to 400 characters per request go to the model. The plugin uses the confirmed action's message ID or, for older GitHub links, a matching tool receipt. Missing context is skipped. OpenCode storage holds links, message IDs, the latest status and comment, not copies of prompts, logs or patches. Context is off by default. To override OpenCode's model selection, add `"model": { "providerID": "your-provider", "id": "your-model" }` to `options`.
 
 ## Private adapters
 
@@ -72,7 +74,8 @@ Start with the [contract](src/adapter.ts) and [example](examples/corp-adapter.ts
 | Method | Contract |
 | --- | --- |
 | `receipt(call, signal)` | Inspect the **completed** call. Return `{ outcome: "created" \| "updated", ref: { scope, id } }` only on confirmed writes; return `undefined` for reads and errors. Never repeat the write. |
-| `status(ref, signal)` | Read the current `revision`, `state`, `ci`, `hasIssues` and `title`. Use a stable `runID` per CI attempt. Omit `hasIssues` when unknown. `issueSummary` describes one unresolved thread. |
+| `url(ref)` | Optional. Return an absolute HTTP(S) review URL from `scope` and `id`, without network requests. Without a URL the ID is plain text. |
+| `status(ref, signal)` | Read the current `revision`, `state`, `ci`, `hasIssues` and `title`. Return a `runID` for failure diagnostics. Omit `hasIssues` when unknown. `issueSummary` describes one unresolved thread. Optional `branch` helps select a task from a list. |
 | `evidence(ref, run, signal)` | Optional. Return `{ title, log, diff? }` for a failed revision and attempt. Only include data suitable for the selected model. |
 
 ## Development

@@ -17,15 +17,21 @@ function fixture() {
   const saved = new Map<string, unknown>()
   const prompts: string[] = []
   const completions: ((text: string) => void)[] = []
+  const evidence: string[] = []
+  const history: string[] = []
   let reads = 0
   const status: ReviewStatus = { state: "open", ci: "pending", revision: "a", runID: "r1", title: "Pay" }
   const adapter: ReviewAdapter = {
     ...corp,
     async status() { reads++; return { ...status } },
-    async evidence() { return { title: "Pay", log: "Checkout timeout", diff: "+return pay()" } },
+    async evidence(_, run) {
+      evidence.push(run.runID)
+      return { title: "Pay", log: "Checkout timeout", diff: "+return pay()" }
+    },
   }
   const ctx = {
     options: {},
+    session: { async context({ sessionID }: { sessionID: string }) { history.push(sessionID); return [] } },
     storage: {
       async scan({ prefix }: { prefix: string }) {
         return { entries: [...saved].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) }
@@ -41,7 +47,7 @@ function fixture() {
   } as unknown as Parameters<typeof createMonitor>[0]
   const make = (...additional: ReviewAdapter[]) => createMonitor(ctx,
     new Map([adapter, ...additional].map(item => [item.instance, item])), () => {})
-  return { make, saved, prompts, completions, adapter, status, reads: () => reads }
+  return { make, saved, prompts, completions, adapter, status, evidence, history, options: ctx.options, reads: () => reads }
 }
 
 test("no Git: fork starts empty, fixing a review shares just that review, restoring keeps its note offline", async t => {
@@ -62,6 +68,7 @@ test("no Git: fork starts empty, fixing a review shares just that review, restor
   assert.deepEqual(chats().map(c => c.rows.length), [1, 1])
   assert.deepEqual(chats()[0].rows, chats()[1].rows)
   assert.equal(f.prompts.length, 1)
+  assert.deepEqual(f.history, [])
   await service.dispose()
   const before = f.reads()
   service = f.make()
@@ -112,19 +119,67 @@ test("comments follow each transition; delayed results cannot overwrite a newer 
   assert.equal(row().note?.phase, "processing")
   assert.match(f.prompts[2], /Require a receipt/)
   await change({ issueSummary: "Different unresolved review" })
-  assert.match(f.prompts[3], /Different unresolved review/)
+  assert.equal(f.prompts.length, 3)
   await change({ hasIssues: false })
   assert.equal(row().state, "ok")
   await change({ hasIssues: true })
+  assert.match(f.prompts[4], /Different unresolved review/)
   await change({ runID: "r2", ci: "pending" })
   await change({ title: "Rename only" })
-  assert.equal(f.prompts.length, 7)
+  assert.equal(f.prompts.length, 6)
   assert.doesNotMatch(JSON.stringify([...f.saved]), /Require a receipt|Checkout timeout|return pay/)
   await change({ state: "merged" })
   for (const complete of f.completions.slice(2)) complete("Stale")
   await setImmediate()
   assert.equal(row(), undefined)
   assert.deepEqual([...f.saved.keys()], ["language"])
+})
+
+test("same visible status: no repeated history, logs or model on push, rerun, refresh or reload", async t => {
+  const f = fixture()
+  Object.assign(f.options, { taskContext: true })
+  f.status.ci = "failed"
+  let service = f.make()
+  t.after(() => service.dispose())
+  const row = () => service.sync(view).chats[0].rows[0]
+  const refresh = async (delta: Partial<ReviewStatus>) => {
+    Object.assign(f.status, delta)
+    service.sync({ ...view, refresh: "parent" })
+    await setImmediate()
+  }
+  await service.observe({ ...published("parent", true), messageID: "m1" })
+  await setImmediate()
+  await refresh({ runID: "r2", title: "Retry" })
+  assert.equal(row().note?.phase, "processing")
+  f.completions.shift()!("Inspect checkout.")
+  await setImmediate()
+  f.status.revision = "b"
+  await service.observe({ ...published("fork"), messageID: "m2" })
+  await setImmediate()
+  await refresh({ runID: "r3", issueSummary: "Check retries", hasIssues: true })
+  await service.dispose()
+  service = f.make()
+  await service.restore()
+  service.sync(view)
+  await setImmediate()
+  assert.equal(row().title, "Retry")
+  assert.deepEqual(row().note, { phase: "ready", text: "Inspect checkout." })
+  assert.deepEqual(f.history, ["parent"])
+  assert.deepEqual(f.evidence, ["r1"])
+  assert.equal(f.prompts.length, 1)
+  await refresh({ ci: "pending" })
+  assert.equal(row().state, "running")
+  await refresh({ ci: "failed" })
+  assert.equal(f.prompts.length, 3)
+  assert.deepEqual(f.evidence, ["r1", "r3"])
+  f.completions.at(-1)!("")
+  await setImmediate()
+  await service.dispose()
+  service = f.make()
+  await service.restore()
+  await setImmediate()
+  assert.equal(row().note?.phase, "unavailable")
+  assert.equal(f.prompts.length, 3)
 })
 
 test("different providers never share an id; two adapters claiming one action are ambiguous", async t => {

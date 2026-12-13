@@ -21,6 +21,7 @@ function service(first: Host) {
     for (const error of errors) console.warn("PR Monitor:", error)
     const instance = createMonitor({
       get storage() { return current().ctx.storage },
+      get session() { return current().ctx.session },
       get experimental() { return current().ctx.experimental },
       options: first.ctx.options,
     }, adapters, notify)

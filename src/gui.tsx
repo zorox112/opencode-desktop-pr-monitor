@@ -155,6 +155,7 @@ export default Plugin.define({
         <Portal>
           <Show when={target()}>{chat => (
             <Popover anchor={anchor} chat={chat()} labels={labels()} close={close}
+              open={url => ctx.system.openExternal(url)}
               refresh={() => data.refresh(anchor.server, anchor.sessionID)} />
           )}</Show>
         </Portal>

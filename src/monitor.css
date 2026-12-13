@@ -72,8 +72,22 @@ button[data-slot="session-plugin-pill"]:has(> .prm-pill) > :not(.prm-pill) { dis
 }
 .prm-dialog * { box-sizing: border-box; }
 .prm-top { flex: none; height: 48px; padding: 0 10px 0 18px; gap: 8px; border-bottom: 1px solid var(--prm-line); }
-.prm-top > svg, .prm-ref > svg { color: var(--prm-mid); }
+.prm-top > svg, span.prm-ref > svg { color: var(--prm-mid); }
 .prm-top strong, .prm-ref span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.prm-dialog a.prm-ref {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 24px;
+  margin-block: -3px;
+  gap: 4px;
+  border-radius: 3px;
+  color: light-dark(#245abb, #91baff);
+  font-weight: 540;
+  cursor: pointer;
+  text-decoration: none;
+}
+.prm-ref:is(:hover, :focus-visible) span { text-decoration: underline; text-underline-offset: 2px; }
+.prm-ref:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .prm-top strong { font-size: 13.5px; letter-spacing: -.02em; font-weight: 590; }
 .prm-total { padding: 1px 5px; border-radius: 5px; background: var(--prm-hover); font-size: 11px; }
 .prm-timer { margin-inline-start: auto; white-space: nowrap; color: var(--prm-mid); font-size: 11.5px; }

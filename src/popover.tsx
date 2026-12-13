@@ -35,7 +35,36 @@ function Note(props: { row: ReviewRow; labels: Labels }) {
   )
 }
 
-export function Popover(props: { anchor: Anchor; chat: Chat; labels: Labels; refresh(): void; close(restore?: boolean): void }) {
+function webUrl(value?: string) {
+  if (!value) return
+  try {
+    const url = new URL(value)
+    if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) return url.href
+  } catch {
+    // Keep the reference readable even if a remote adapter sent a malformed URL.
+  }
+}
+
+function Reference(props: { row: ReviewRow; labels: Labels; open(url: string): void }) {
+  const ref = () => `${props.row.instance} · ${props.row.scope} · ${props.row.number}`
+  const label = () => `${props.labels.open}: ${ref()}`
+  return (
+    <Show when={webUrl(props.row.url)} fallback={
+      <span class="prm-ref" title={ref()}><Icon name="pr" size={14} /><span>{props.row.number}</span></span>
+    }>{url => (
+      <a class="prm-ref" href={url()} target="_blank" rel="noopener noreferrer" aria-label={label()} title={label()}
+        on:click={event => {
+          event.preventDefault()
+          event.stopPropagation()
+          props.open(url())
+        }}>
+        <span>{props.row.number}</span><Icon name="external" size={13} />
+      </a>
+    )}</Show>
+  )
+}
+
+export function Popover(props: { anchor: Anchor; chat: Chat; labels: Labels; open(url: string): void; refresh(): void; close(restore?: boolean): void }) {
   let box!: HTMLDivElement
   let tooltip!: HTMLDivElement
   const [now, setNow] = createSignal(Date.now())
@@ -131,9 +160,7 @@ export function Popover(props: { anchor: Anchor; chat: Chat; labels: Labels; ref
               const item = () => row(key)
               return (
                 <tr data-state={item().state}>
-                  <td><span class="prm-ref" title={`${item().instance} · ${item().scope} · ${item().number}`}>
-                    <Icon name="pr" size={14} /><span>{item().number}</span>
-                  </span></td>
+                  <td><Reference row={item()} labels={props.labels} open={props.open} /></td>
                   <td>
                     <span class="prm-title" dir="auto"
                       onPointerOver={e => { if (e.pointerType === "mouse") showTitle(e.currentTarget) }}

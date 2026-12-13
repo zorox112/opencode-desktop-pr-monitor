@@ -11,6 +11,7 @@ function isAdapter(value: unknown): value is ReviewAdapter {
   const tools = (v: unknown) => name(v) || (Array.isArray(v) && v.length > 0 && v.every(name))
   return name(a.instance) && tools(a.createTool) && (a.updateTool === undefined || tools(a.updateTool)) &&
     typeof a.receipt === "function" && typeof a.status === "function" &&
+    (a.url === undefined || typeof a.url === "function") &&
     (a.evidence === undefined || typeof a.evidence === "function")
 }
 

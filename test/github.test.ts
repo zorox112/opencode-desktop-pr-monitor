@@ -20,6 +20,7 @@ const pr = (sha: string) => ({
 test("only successful direct mutations can attach a PR", async () => {
   let queries = 0
   const adapter = githubAdapter(async () => { queries++; return [] })
+  assert.equal(adapter.url?.(ref), url)
   const receipt = (cmd: string, value = url, exit = 0) => confirmedLink(adapter, call(cmd, value, exit), signal)
   assert.deepEqual(await receipt(`gh pr create --title "PR" --body 'one\ntwo'`, url + "\nhint: more..."), ref)
   for (const cmd of ["echo", "gh pr view 42", "gh pr create --dry-run", "gh pr create --web", `gh pr create; echo ${url}`, "gh pr create && gh pr view"]) {
@@ -73,22 +74,20 @@ test("a push waits for the indexed head and rejects ambiguous or mismatched PRs"
   assert.equal(await confirmedLink(adapter, push, signal), undefined)
 })
 
-test("expanding a matrix does not trigger a new attempt; a workflow rerun does", () => {
-  const workflowRun = { databaseId: 123, runAttempt: 1 }
-  const job = (id: string) => ({ id, status: "IN_PROGRESS", checkSuite: { workflowRun } })
-  const nodes = [job("one")]
-  const commit = { oid: head, statusCheckRollup: { state: "PENDING", contexts: { nodes } } }
+test("only the failed check is used for annotations", async () => {
+  const nodes = [
+    { id: "one", databaseId: 123, name: "Lint", conclusion: "SUCCESS" },
+    { id: "two", databaseId: 456, name: "Checkout", conclusion: "FAILURE" },
+  ]
+  const commit = { oid: head, statusCheckRollup: { state: "FAILURE", contexts: { nodes } } }
   const pull = { state: "OPEN", number: 42, headRefOid: head, title: "Pay", commits: { nodes: [{ commit }] } }
-  const id = interpret(pull).runID
-  nodes.unshift(job("two"), job("three"), job("four"))
-  assert.equal(interpret(pull).runID, id)
-  workflowRun.runAttempt++
-  assert.notEqual(interpret(pull).runID, id)
-  const other = { databaseId: 456, runAttempt: 1 }
-  nodes.push({ ...job("another"), checkSuite: { workflowRun: other } })
-  const firstRetry = interpret(pull).runID
-  other.runAttempt++
-  assert.notEqual(interpret(pull).runID, firstRetry)
+  const adapter = githubAdapter(async ([path]) => {
+    assert.equal(path, "repos/acme/pay/check-runs/456/annotations?per_page=25")
+    return [{ annotation_level: "failure", path: ".github", message: "Timeout" }]
+  })
+  const status = interpret(pull)
+  const details = await adapter.evidence!(ref, { revision: status.revision, runID: status.runID! }, signal)
+  assert.match(details!.log, /Checkout[\s\S]*Timeout/)
 })
 
 test("one outcome, current commit only; unresolved review threads can be on a later page", async () => {

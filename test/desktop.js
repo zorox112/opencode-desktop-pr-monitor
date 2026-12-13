@@ -21,6 +21,7 @@ const titles = [
 const states = ["bad", "issues", "ok", "running", "unknown"]
 const rows = states.map((state, i) => ({
   key: `${i}`, scope: "example/payments", instance: "github.com", number: `#${148 - i}`,
+  url: `https://github.com/example/payments/pull/${148 - i}`,
   title: titles[i], state, stale: false,
   note: i === 3 ? { phase: "processing" } : { phase: "ready", text: [
     "Проверь таймаут после обновления QR-кода.", "Осталось замечание к озвучиванию суммы.", "Проверки прошли, открытых замечаний нет.",
@@ -29,7 +30,8 @@ const rows = states.map((state, i) => ({
 }))
 const chats = [
   { id: "main", rows, refreshing: false, next: Date.now() + 30_000 },
-  { id: "fork", rows: [{ ...rows[2], number: "#29", title: "Handle a cancelled payment" }], refreshing: false, next: Date.now() + 300_000 },
+  { id: "fork", rows: [{ ...rows[2], number: "#29", url: "https://github.com/example/payments/pull/29",
+    title: "Handle a cancelled payment" }], refreshing: false, next: Date.now() + 300_000 },
 ]
 const rpc = {
   async sync(input) {
@@ -53,11 +55,12 @@ const server = {
 }
 const current = () => ({ server, id: id(), key: `${server.id}\n${id()}` })
 const input = { get session() { return current() }, active: true, compact: false }
-const fixture = window.fixture = { calls, chats, select, change, setLocale }
+const fixture = window.fixture = { calls, chats, select, change, setLocale, opened: [] }
 function mount(plugin) {
   return createRoot(dispose => {
     const ctx = {
       locale: { locale }, servers: { list: () => [server.id], get: () => server },
+      system: { openExternal: url => fixture.opened.push(url) },
       sessions: { current }, tabs: { list: () => [], open: s => select(s.id) }, screen: { current: () => undefined },
       ui: { Icon: () => document.createElement("i") }, t: key => plugin.i18n.en[key],
       signal: new AbortController().signal,

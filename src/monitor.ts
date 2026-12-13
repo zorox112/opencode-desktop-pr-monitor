@@ -1,8 +1,8 @@
 import type { Plugin } from "@opencode/plugin"
-import { createHash } from "node:crypto"
 import { confirmedLink, object, reviewKey, text, validLink, validStatus, type ReviewAdapter, type ReviewLink, type ReviewStatus, type ToolResult } from "./adapter.ts"
-import { generateComment, reviewState, signature } from "./comment.ts"
+import { generateComment, reviewState } from "./comment.ts"
 import { createReviewPolling } from "./polling.ts"
+import { taskContext } from "./task-context.ts"
 import type { Chat, Note, ReviewRow, Snapshot, Sync } from "./rpc.ts"
 
 const root = "links/v1/"
@@ -21,13 +21,13 @@ async function bounded<T>(parent: AbortSignal, ms: number, run: (signal: AbortSi
   finally { signal.removeEventListener("abort", abort) }
 }
 
-export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimental" | "options">,
+export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimental" | "options" | "session">,
   adapters: Map<string, ReviewAdapter>, notify: () => void) {
   const lifetime = new AbortController()
   const { signal } = lifetime
   const chats = new Map<string, Map<string, ReviewLink>>()
-  type SnapshotStatus = ReviewStatus & { issueHash?: string }
-  const statuses = new Map<string, SnapshotStatus>()
+  const urls = new Map<string, string>()
+  const statuses = new Map<string, ReviewStatus>()
   const notes = new Map<string, Note>()
   const generating = new Map<string, AbortController>()
   const stale = new Set<string>()
@@ -63,8 +63,16 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     notes.set(key, { phase: "processing" })
     const adapter = adapters.get(link.instance)!
     const evidence = adapter.evidence?.bind(adapter)
-    const task = bounded(request.signal, 105_000, generation => generateComment(ctx, model, language, link, status,
-      generation, evidence && (run => bounded(generation, 15_000, request => evidence(link, run, request)))))
+    const task = bounded(request.signal, 105_000, generation => {
+      const context = ctx.options.taskContext === true
+        ? bounded(generation, 4_000, signal => {
+          const links = Array.from(chats.values(), links => links.get(key)).filter(link => !!link)
+          return taskContext(ctx.session, links, status, signal)
+        })
+        : undefined
+      return generateComment(ctx, model, language, link, status, generation, context,
+        evidence && (run => bounded(generation, 15_000, request => evidence(link, run, request))))
+    })
     void task.catch((): Note => ({ phase: "unavailable" })).then(note => {
       if (request.signal.aborted || signal.aborted) return
       generating.delete(key)
@@ -86,10 +94,12 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
       return
     }
     stale.delete(key)
-    if (!reviewState(status)) {
+    const state = reviewState(status)
+    if (!state) {
       generating.get(key)?.abort()
       generating.delete(key)
       statuses.delete(key)
+      urls.delete(key)
       notes.delete(key)
       for (const [id, links] of chats) {
         const row = links.get(key)
@@ -102,25 +112,27 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
       return
     }
     // Keep an immediately usable snapshot, without storing logs, diffs or review bodies.
-    const snapshot: SnapshotStatus = { state: status.state, revision: status.revision, ci: status.ci,
-      ...(reviewState(status) === "issues" && status.issueSummary && {
-        issueHash: createHash("sha256").update(status.issueSummary.slice(0, 500)).digest("hex"),
-      }),
-      ...(status.title && { title: status.title }), ...(status.runID && { runID: status.runID }),
+    const snapshot: ReviewStatus = { state: status.state, revision: status.revision, ci: status.ci,
+      ...(status.title && { title: status.title }),
       ...(typeof status.hasIssues === "boolean" && { hasIssues: status.hasIssues }) }
-    // Compare only the last observation: A → B → A is three distinct events.
+    // Only the displayed state triggers research, even across a reload or a failed generation.
     const previous = statuses.get(key)
-    const updated = !previous || signature(previous) !== signature(status) ||
-      previous.issueHash !== snapshot.issueHash || !notes.has(key)
     statuses.set(key, snapshot)
-    if (updated) updateComment(link, status)
-    if (updated || JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key)
+    if (!previous || reviewState(previous) !== state) updateComment(link, status)
+    if (JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key)
   }, notify)
 
   function attach(link: ReviewLink) {
     const links = chats.get(link.sessionID) ?? new Map<string, ReviewLink>()
-    links.set(reviewKey(link), link)
+    const key = reviewKey(link)
+    links.set(key, link)
     chats.set(link.sessionID, links)
+    try {
+      const url = adapters.get(link.instance)?.url?.({ scope: link.scope, id: link.id })
+      if (text(url)) urls.set(key, url)
+    } catch {
+      // An optional link formatter cannot interrupt tracking.
+    }
   }
 
   async function restore() {
@@ -137,7 +149,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
           if (validStatus(cached) && reviewState(cached)) {
             const { comment, ...status } = cached as ReviewStatus & { comment?: string }
             statuses.set(key, status)
-            if (text(comment)) notes.set(key, { phase: "ready", text: comment })
+            notes.set(key, text(comment) ? { phase: "ready", text: comment } : { phase: "unavailable" })
           }
         }
         attach(value)
@@ -148,7 +160,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     for (const link of saved) polling.track(link)
   }
 
-  async function observe(event: ToolResult & { sessionID: string }) {
+  async function observe(event: ToolResult & { sessionID: string; messageID?: string }) {
     const results = await Promise.all([...adapters.values()].map(async adapter => {
       try {
         return await bounded(signal, 15_000, request => confirmedLink(adapter, event, request))
@@ -158,8 +170,10 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     }))
     const matches = results.filter(link => link !== undefined)
     if (signal.aborted || matches.length !== 1) return
-    const [link] = matches
-    const task = persist(reviewKey(link), () => ctx.storage.set(storageKey(link), link))
+    const [write] = matches
+    const key = reviewKey(write)
+    const link = { ...chats.get(write.sessionID)?.get(key), ...write }
+    const task = persist(key, () => ctx.storage.set(storageKey(link), link))
     attach(link)
     polling.track(link, true)
     notify()
@@ -192,7 +206,8 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
         if (!state) continue
         const number = link.instance === "github.com" ? `#${link.id}` : link.id
         rows.push({ key, instance: link.instance, scope: link.scope, number, title: status?.title || link.scope,
-          state, stale: stale.has(key), ...(notes.has(key) && { note: notes.get(key) }) })
+          state, stale: stale.has(key), ...(urls.has(key) && { url: urls.get(key) }),
+          ...(notes.has(key) && { note: notes.get(key) }) })
       }
       if (rows.length) result.push({ id, next: Number.isFinite(next) ? next : 0, refreshing, rows })
     }

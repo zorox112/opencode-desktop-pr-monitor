@@ -96,12 +96,33 @@ function mcpCreate({ input, result }: ToolResult) {
   return { scope, id: parts[2] }
 }
 
-async function pushed(output: string, request: Api, signal: AbortSignal) {
+// Parsing is also used to locate the original task for pre-message-ID links.
+// Never replay a command or query GitHub while reading session history.
+export function githubWrite(call: ToolResult) {
+  if (call.tool === "github_create_pull_request") {
+    const ref = mcpCreate(call)
+    if (ref) return { kind: "create" as const, ref }
+    return
+  }
+  if (call.tool !== "shell") return
+  const shell = command(call)
+  if (!shell) return
+  const { output } = shell
+  if (shell.kind === "create") {
+    const urls = [...output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)]
+    if (urls.length === 1) return { kind: "create" as const, ref: { scope: urls[0][1].toLowerCase(), id: urls[0][2] } }
+    return
+  }
   const remote = [...output.matchAll(/^To (?:(?:git@)?github\.com:|https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)\s*$/gm)]
   const lines = [...output.matchAll(/^\s*\+?\s*[a-f0-9]{7,40}\.{2,3}([a-f0-9]{7,40})\s+\S+ -> (\S+)(?: \(forced update\))?$/gm)]
   if (lines.length !== 1 || remote.length !== 1) return
   const scope = remote[0][1].replace(/\.git$/, "").toLowerCase()
   const [, revision, branch] = lines[0]
+  return { kind: "push" as const, scope, revision, branch }
+}
+
+async function pushed(push: { scope: string; revision: string; branch: string }, request: Api, signal: AbortSignal) {
+  const { scope, revision, branch } = push
   // A branch name alone is not evidence. GitHub must associate the pushed commit
   // with exactly one open PR and report it as the current head of the same ref.
   // Immediately after a push GitHub can already list the PR for the new commit
@@ -125,14 +146,14 @@ async function pushed(output: string, request: Api, signal: AbortSignal) {
 const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      number state title headRefOid
+      number state title headRefOid headRefName
       reviewThreads(first:100,after:$cursor){
         pageInfo{hasNextPage endCursor}
         nodes{isResolved comments(first:1){nodes{bodyText}}}
       }
       commits(last:1){nodes{commit{oid statusCheckRollup{
         state contexts(first:100){nodes{
-          ... on CheckRun{id databaseId name status conclusion checkSuite{workflowRun{databaseId runAttempt}}}
+          ... on CheckRun{id databaseId name status conclusion}
           ... on StatusContext{id context state}
         }}
       }}}}
@@ -142,10 +163,9 @@ const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:S
 
 type Check = {
   id: string; databaseId?: number; name?: string; conclusion?: string; status?: string; state?: string; context?: string
-  checkSuite?: { workflowRun?: { databaseId: number; runAttempt: number } }
 }
 type Pull = {
-  number: number; state: string; title: string; headRefOid: string
+  number: number; state: string; title: string; headRefOid: string; headRefName?: string
   reviewThreads?: {
     nodes: { isResolved: boolean; comments: { nodes: { bodyText: string }[] } }[]
     pageInfo: { hasNextPage: boolean; endCursor: string }
@@ -155,7 +175,7 @@ type Pull = {
 
 export function interpret(pull: Pull): ReviewStatus {
   const state = pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : pull.state === "OPEN" ? "open" : "unknown"
-  const status: ReviewStatus = { state, title: pull.title, revision: pull.headRefOid, ci: "unknown" }
+  const status: ReviewStatus = { state, title: pull.title, revision: pull.headRefOid, branch: pull.headRefName, ci: "unknown" }
   if (state !== "open") return status
   const thread = pull.reviewThreads?.nodes.find(t => t.isResolved === false)
   if (thread) {
@@ -172,40 +192,23 @@ export function interpret(pull: Pull): ReviewStatus {
   if (failure || ["FAILURE", "ERROR"].includes(rollup.state)) status.ci = "failed"
   else if (["PENDING", "EXPECTED"].includes(rollup.state) || checks.some(c => c.status && c.status !== "COMPLETED")) status.ci = "pending"
   else if (rollup.state === "SUCCESS" && checks.some(c => (c.conclusion ?? c.state) === "SUCCESS")) status.ci = "passed"
-  // Jobs in a matrix share one run. Track attempts per workflow: retrying a
-  // second workflow must still be visible if the first is already on attempt 2.
-  const workflows = new Map<number, number>()
-  for (const check of checks) {
-    const run = check.checkSuite?.workflowRun
-    if (run) workflows.set(run.databaseId, Math.max(workflows.get(run.databaseId) ?? 1, run.runAttempt))
-  }
-  if (checks.length) status.runID = JSON.stringify([
-    failure?.databaseId ?? null, failure?.name ?? failure?.context ?? "",
-    workflows.size ? Math.min(...workflows.keys()) : null,
-    [...workflows].filter(([, attempt]) => attempt > 1).sort(([a], [b]) => a - b),
-  ])
+  // Only a failed check needs an identifier, for its annotations.
+  if (failure?.databaseId) status.runID = JSON.stringify([failure.databaseId, failure.name ?? ""])
   return status
 }
 
 export function githubAdapter(request: Api = api): ReviewAdapter {
   return {
     instance: "github.com", createTool: ["shell", "github_create_pull_request"], updateTool: "shell",
+    url({ scope, id }) {
+      if (repo.test(scope) && prNumber.test(id)) return `https://github.com/${scope}/pull/${id}`
+    },
     async receipt(call, signal) {
-      if (call.tool === "github_create_pull_request") {
-        const ref = mcpCreate(call)
-        if (ref) return { outcome: "created", ref }
-        return
-      }
-      const shell = command(call)
-      if (!shell) return
-      if (shell.kind === "create") {
-        const urls = [...shell.output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)]
-        if (urls.length === 1) return { outcome: "created", ref: { scope: urls[0][1].toLowerCase(), id: urls[0][2] } }
-      }
-      if (shell.kind === "push") {
-        const ref = await pushed(shell.output, request, signal)
-        if (ref) return { outcome: "updated", ref }
-      }
+      const write = githubWrite(call)
+      if (!write) return
+      if (write.kind === "create") return { outcome: "created", ref: write.ref }
+      const ref = await pushed(write, request, signal)
+      if (ref) return { outcome: "updated", ref }
     },
     async status({ scope, id }: ReviewRef, signal) {
       if (!repo.test(scope) || !prNumber.test(id)) throw Error("Invalid GitHub target")

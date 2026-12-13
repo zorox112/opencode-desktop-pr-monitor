@@ -48,6 +48,9 @@ try {
   const pill = page.locator("#lane button")
   const dialog = page.locator(".prm-dialog")
   const title = page.locator(".prm-title").first()
+  const links = dialog.getByRole("link")
+  const opened = () => page.evaluate(() => fixture.opened)
+  const url = id => `https://github.com/example/payments/pull/${id}`
   const tooltip = page.locator(".prm-tooltip")
   const frame = () => page.evaluate(() => [
     document.querySelector("form").getBoundingClientRect().toJSON(),
@@ -63,6 +66,9 @@ try {
   await dialog.waitFor()
   assert.equal(await dialog.locator("tbody tr").count(), 5)
   assert.match(await dialog.innerText(), /Агент обрабатывает/)
+  assert.deepEqual(await links.evaluateAll(items => items.map(a => a.href)), [148, 147, 146, 145, 144].map(url))
+  await links.nth(1).click()
+  assert.deepEqual(await opened(), [url(147)])
   assert.deepEqual(await frame(), initial)
   for (const width of [1200, 960, 850, 740, 504, 441, 415, 390, 350, 320]) {
     await page.setViewportSize({ width, height: 810 })
@@ -73,6 +79,8 @@ try {
     assert.ok(await dialog.evaluate(el => [...el.querySelectorAll(".prm-scroll, .prm-state, .prm-top")].every(n => n.scrollWidth <= n.clientWidth + 1)))
     assert.ok(await title.evaluate(el => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) * 2 + 1))
   }
+  await links.first().tap()
+  assert.deepEqual(await opened(), [url(147), url(148)])
   await title.hover()
   await tooltip.waitFor()
   assert.equal(await tooltip.textContent(), await title.textContent())
@@ -86,6 +94,9 @@ try {
   await pill.click()
   await page.keyboard.press("Tab")
   await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await page.keyboard.press("Enter")
+  assert.deepEqual(await opened(), [url(147), url(148), url(148)])
   await page.keyboard.press("Tab")
   await tooltip.waitFor()
   await page.keyboard.press("Escape")
@@ -139,6 +150,8 @@ try {
     }
     assert.match(await dialog.innerText(), /Cancellation/)
     assert.match(await dialog.innerText(), /#29/)
+    await links.click()
+    assert.equal((await opened()).at(-1), url(29))
     assert.deepEqual(await frame(), initial)
     await dialog.locator("button").first().click()
     assert.equal(await page.evaluate(() => fixture.calls.at(-1).refresh), "fork")
@@ -148,6 +161,15 @@ try {
   await page.evaluate(() => { fixture.setLocale("en"); fixture.move() })
   await page.locator(".prm-header").click()
   assert.match(await dialog.innerText(), /PRs in this chat/)
+  await links.first().click()
+  assert.equal((await opened()).at(-1), url(147))
+  await page.evaluate(() => {
+    fixture.chats[0].rows[0].url = "javascript:alert(1)"
+    delete fixture.chats[0].rows[1].url
+    fixture.change()
+  })
+  await page.waitForFunction(() => document.querySelectorAll("a.prm-ref").length === 2)
+  assert.match(await dialog.innerText(), /#147/)
   await page.evaluate(() => fixture.select("empty"))
   await dialog.waitFor({ state: "hidden" })
   assert.equal(await page.locator(".prm-header").count(), 0)
@@ -158,7 +180,7 @@ try {
   await page.evaluate(() => fixture.stop())
   assert.equal(await page.locator(".prm").count(), 0)
   assert.deepEqual(errors, [])
-  console.log(`PASS compiled GUI${tree ? " + Session Tree" : ""}: layout, input, scroll, long titles, touch, keyboard, refresh, locale, placement, merge and unload`)
+  console.log(`PASS compiled GUI${tree ? " + Session Tree" : ""}: external links, layout, input, scroll, long titles, touch, keyboard, refresh, locale, placement, merge and unload`)
 } finally {
   await browser.close()
 }

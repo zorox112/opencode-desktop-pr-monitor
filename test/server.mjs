@@ -31,9 +31,9 @@ case "$*" in
   *) exit 99;;
 esac
 `, { mode: 0o755 })
-function status(ci, hasIssues = false, state = "OPEN") {
+function status(ci, hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2") {
   writeFileSync(`${home}/review`, JSON.stringify({
-    space: "shop", reviewID: "CR-91", title: "Pay", revision: "R1", runID: "1.2", state, ci, hasIssues,
+    space: "shop", reviewID: "CR-91", title: "Pay", revision, runID, state, ci, hasIssues,
     issueSummary: "Use a receipt",
   }))
 }
@@ -70,7 +70,7 @@ const model = createServer(async (req, res) => {
 model.listen(0, "127.0.0.1")
 await once(model, "listening")
 writeFileSync(`${config}/opencode.json`, JSON.stringify({
-  model: "fixture/fixture", plugins: [plugin],
+  model: "fixture/fixture", plugins: [{ package: plugin, options: { taskContext: true } }],
   policies: [{ action: "provider.use", resource: "*", effect: "deny" }, { action: "provider.use", resource: "fixture", effect: "allow" }],
   providers: { fixture: {
     env: ["FIXTURE_KEY"], package: "@opencode/ai/providers/openai-compatible",
@@ -103,9 +103,9 @@ try {
   const parent = await client.session.create({
     title: "Payment", location: { directory: home }, model: { id: "fixture", providerID: "fixture" },
   })
-  async function run(sessionID, command) {
+  async function run(sessionID, command, text = "Private conversation marker") {
     commands.push(command)
-    await client.session.prompt({ sessionID, text: "Private conversation marker" })
+    await client.session.prompt({ sessionID, text })
     await client.experimental.session.wait({ sessionID })
     assert.equal(commands.length, 0)
   }
@@ -128,16 +128,23 @@ try {
     assert.fail(`Expected ${n} ${state} chats: ${JSON.stringify(await sync())}`)
   }
   status("FAILURE")
-  await run(parent.id, "corp review create --json")
+  await run(parent.id, "corp review create --json", "Confirm one payment per cart.\nAPI_KEY=Private conversation marker")
   const original = await context(parent.id)
   await expect(1, "bad")
+  assert.equal((await sync()).chats[0].rows[0].url, "https://review.corp.example/shop/reviews/CR-91")
   assert.match(JSON.stringify(comments[0].messages), /Checkout timeout/)
+  assert.match(JSON.stringify(comments[0].messages), /Confirm one payment per cart/)
   const fork = await client.session.fork({ sessionID: parent.id })
   await run(fork.id, "corp review show CR-91 --json")
   await run(fork.id, "corp review publish CR-90 --json")
   assert.deepEqual((await sync()).chats.map(c => c.id), [parent.id])
-  await run(fork.id, "corp review publish CR-91 --json")
+  status("FAILURE", false, "OPEN", "R2", "2.1")
+  await run(fork.id, "corp review publish CR-91 --json", "Guard the retry when the app returns.")
+  await run(fork.id, "corp review show CR-91 --json")
   const forked = await context(fork.id)
+  await expect(2, "bad")
+  assert.equal(comments.length, 1)
+  await client.location.reload({})
   await expect(2, "bad")
   assert.equal(comments.length, 1)
   status("RUNNING")
@@ -154,13 +161,15 @@ try {
   for (const call of comments) {
     assert.equal(call.tools?.length ?? 0, 0)
     assert.doesNotMatch(JSON.stringify(call.messages), /Private conversation marker/)
+    assert.match(JSON.stringify(call.messages), /Confirm one payment per cart/)
+    if (call !== comments[0]) assert.match(JSON.stringify(call.messages), /Guard the retry when the app returns/)
   }
   status("SUCCESS", false, "LANDED")
   await expect(0, "merged", parent.id)
   assert.deepEqual(await context(parent.id), original)
   assert.deepEqual(await context(fork.id), forked)
   assert.equal((await client.session.list({})).data.length, 2)
-  console.log("PASS OpenCode: external adapter, isolated fork, shared status, 4 generations, reload, merge and clean histories")
+  console.log("PASS OpenCode: private links, original task + fork fix, 4 status-only generations, reload, merge and clean histories")
 } finally {
   clearTimeout(timeout)
   if (child.exitCode === null && child.signalCode === null) {

@@ -10,6 +10,7 @@ export type ReviewRow = {
   instance: string
   scope: string
   number: string
+  url?: string
   title: string
   state: State
   note?: Note
