@@ -1,0 +1,164 @@
+import { chromium } from "playwright-core"
+import assert from "node:assert/strict"
+import { build } from "esbuild"
+import { readFileSync } from "node:fs"
+
+const tree = process.env.TREE_BUNDLE
+const bundle = await build({
+  entryPoints: ["test/desktop.js"], bundle: true, write: false, platform: "browser", conditions: ["browser", "import"],
+  define: { "process.env.NODE_ENV": '"production"' },
+  plugins: [{ name: "tree", setup(builder) {
+    builder.onResolve({ filter: /^optional-tree$/ }, () => ({ path: "tree", namespace: "fixture" }))
+    builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+      contents: tree ? readFileSync(tree, "utf8") : "export default null",
+      resolveDir: process.cwd(),
+    }))
+  } }],
+})
+
+const browser = await chromium.launch({ channel: "chrome" })
+try {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 810 }, hasTouch: true })
+  page.setDefaultTimeout(4000)
+  const errors = []
+  page.on("pageerror", e => { errors.push(e); console.error(e) })
+  await page.route("http://localhost/**", route => route.fulfill({ contentType: "text/html", body: `<!doctype html>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      * { box-sizing:border-box }
+      body { display:flex; margin:0; font:13px system-ui; background:Canvas; color:CanvasText }
+      button { font:inherit; border:0; background:none }
+      aside { width:235px; padding:6px; flex:none }
+      main { min-width:0; flex:1; padding:12px; height:100vh; display:flex; flex-direction:column; align-items:center }
+      header { height:40px; align-self:end }
+      #feed { width:100%; overflow:auto; flex:1 }
+      #feed div { height:1800px }
+      #lane, form { width:min(700px,100%); flex:none }
+      #lane { height:40px; display:flex; align-items:center }
+      form { height:90px; border:1px solid #8885; border-radius:14px; padding:12px }
+      @media(max-width:850px) { aside { display:none } }
+    </style>
+    ${tree ? '<aside id="vertical-tabs-sidebar"><div class="flex size-full min-h-0 flex-col"><div class="flex min-h-0 flex-1 flex-col gap-1"></div></div></aside>' : ""}
+    <main>
+      <header></header><div id="feed"><div></div></div>
+      <div id="lane"></div><form data-component="composer"><div contenteditable>Draft 123</div></form>
+    </main><footer></footer>` }))
+  await page.goto("http://localhost/")
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  const pill = page.locator("#lane button")
+  const dialog = page.locator(".prm-dialog")
+  const title = page.locator(".prm-title").first()
+  const tooltip = page.locator(".prm-tooltip")
+  const frame = () => page.evaluate(() => [
+    document.querySelector("form").getBoundingClientRect().toJSON(),
+    document.querySelector("[contenteditable]").textContent,
+    document.querySelector("#feed").scrollTop, fixture.calls.at(-1).active,
+  ])
+  await page.waitForSelector(".prm-pill")
+  assert.equal((await pill.boundingBox()).height, 28)
+  assert.equal(await pill.locator("[data-tone]").count(), 5)
+  await page.evaluate(() => { document.querySelector("#feed").scrollTop = 320 })
+  const initial = await frame()
+  await pill.click()
+  await dialog.waitFor()
+  assert.equal(await dialog.locator("tbody tr").count(), 5)
+  assert.match(await dialog.innerText(), /Агент обрабатывает/)
+  assert.deepEqual(await frame(), initial)
+  for (const width of [1200, 960, 850, 740, 504, 441, 415, 390, 350, 320]) {
+    await page.setViewportSize({ width, height: 810 })
+    await page.waitForFunction(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect()
+      return rect("form").width === rect(".prm-dialog").width && rect("form").x === rect(".prm-dialog").x
+    })
+    assert.ok(await dialog.evaluate(el => [...el.querySelectorAll(".prm-scroll, .prm-state, .prm-top")].every(n => n.scrollWidth <= n.clientWidth + 1)))
+    assert.ok(await title.evaluate(el => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) * 2 + 1))
+  }
+  await title.hover()
+  await tooltip.waitFor()
+  assert.equal(await tooltip.textContent(), await title.textContent())
+  await page.mouse.move(0, 0)
+  await tooltip.waitFor({ state: "hidden" })
+  await title.tap()
+  await tooltip.waitFor()
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
+  await dialog.waitFor({ state: "hidden" })
+  await pill.click()
+  await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await page.keyboard.press("Tab")
+  await tooltip.waitFor()
+  await page.keyboard.press("Escape")
+  await page.setViewportSize({ width: 1200, height: 810 })
+  await page.mouse.move(0, 0)
+  await page.waitForFunction(() => document.querySelector(".prm-dialog").clientWidth > 690)
+  if (process.env.PREVIEW) {
+    for (const locale of ["ru", "en"]) {
+      if (locale === "en") {
+        await page.evaluate(() => {
+          fixture.setLocale("en")
+          const notes = ["Check the timeout after refreshing the QR code.", "One question about how the total is announced.",
+            "All checks passed. No open review threads.", "", "No check results yet."]
+          fixture.chats[0].rows.forEach((row, i) => { if (notes[i]) row.note.text = notes[i] })
+          fixture.change()
+        })
+        await page.getByText("PRs in this chat").waitFor()
+      }
+      for (const color of ["light", "dark"]) {
+        await page.evaluate(color => { document.documentElement.style.colorScheme = color }, color)
+        const { x, y, width, height } = await dialog.boundingBox()
+        const path = `docs/${color}${locale === "en" ? "-en" : ""}.png`
+        await page.screenshot({ path, clip: { x: x - 16, y: y - 16, width: width + 32, height: height + 66 } })
+      }
+    }
+    await page.evaluate(() => fixture.setLocale("ru"))
+  }
+  await dialog.locator("button").first().click()
+  await page.waitForSelector('.prm-dialog[aria-busy="true"]')
+  assert.equal(await page.evaluate(() => fixture.calls.at(-1).refresh), "main")
+  await page.evaluate(() => { fixture.chats[0].refreshing = false; fixture.chats[0].rows.shift(); fixture.change() })
+  await page.waitForSelector('.prm-dialog[aria-busy="false"]')
+  assert.equal(await dialog.locator("tbody tr").count(), 4)
+  assert.deepEqual(await frame(), initial)
+  await page.keyboard.press("Escape")
+  if (tree) {
+    const badge = page.locator(".prm-badge[aria-label^=Cancellation]")
+    await badge.waitFor()
+    assert.equal(await page.locator(".ocft-chat").count(), 3)
+    assert.equal(await page.locator(".prm-badge").count(), 2)
+    // Click the original coordinates without giving Playwright a chance to follow
+    // a moving target as the row reveals its archive button.
+    for (const target of [page.locator(".prm-badge").first(), badge]) {
+      await page.mouse.move(900, 600)
+      const before = await target.boundingBox()
+      await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2)
+      await dialog.waitFor()
+      assert.deepEqual(await target.boundingBox(), before)
+      assert.deepEqual(await frame(), initial)
+      if (target !== badge) await page.keyboard.press("Escape")
+    }
+    assert.match(await dialog.innerText(), /Cancellation/)
+    assert.match(await dialog.innerText(), /#29/)
+    assert.deepEqual(await frame(), initial)
+    await dialog.locator("button").first().click()
+    assert.equal(await page.evaluate(() => fixture.calls.at(-1).refresh), "fork")
+    await page.evaluate(() => fixture.stopTree())
+    await dialog.waitFor({ state: "hidden" })
+  }
+  await page.evaluate(() => { fixture.setLocale("en"); fixture.move() })
+  await page.locator(".prm-header").click()
+  assert.match(await dialog.innerText(), /PRs in this chat/)
+  await page.evaluate(() => fixture.select("empty"))
+  await dialog.waitFor({ state: "hidden" })
+  assert.equal(await page.locator(".prm-header").count(), 0)
+  await page.evaluate(() => { fixture.move(); fixture.select("main") })
+  await pill.click()
+  await page.evaluate(() => { fixture.chats.splice(0); fixture.change() })
+  await dialog.waitFor({ state: "hidden" })
+  await page.evaluate(() => fixture.stop())
+  assert.equal(await page.locator(".prm").count(), 0)
+  assert.deepEqual(errors, [])
+  console.log(`PASS compiled GUI${tree ? " + Session Tree" : ""}: layout, input, scroll, long titles, touch, keyboard, refresh, locale, placement, merge and unload`)
+} finally {
+  await browser.close()
+}

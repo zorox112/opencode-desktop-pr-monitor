@@ -1,0 +1,38 @@
+{
+  "name": "opencode-desktop-pr-monitor",
+  "version": "0.1.0",
+  "description": "Per-chat pull requests, CI, unresolved review threads and concise agent comments in OpenCode Desktop.",
+  "type": "module",
+  "exports": {
+    ".": "./dist/server.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "dist/server.js",
+    "dist/gui-experimental.cjs",
+    "src/adapter.ts",
+    "docs",
+    "examples"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "zip": "node scripts/zip.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:gui": "npm run build && node test/gui.mjs",
+    "test:server": "node test/server.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.4.2",
+    "@opencode/plugin": "2.4.2",
+    "@types/node": "^22.0.0",
+    "effect": "4.1.0",
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.66.0",
+    "solid-js": "^1.9.0",
+    "typescript": "~5.9.3",
+    "vite": "^6.4.6",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}

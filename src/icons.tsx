@@ -1,0 +1,19 @@
+const paths = {
+  pr: "M5 8v12M14 5h1a4 4 0 0 1 4 4v7M14 2l-3 3 3 3M5 2a3 3 0 1 0 .01 6A3 3 0 0 0 5 2ZM5 16a3 3 0 1 0 .01 6A3 3 0 0 0 5 16ZM19 16a3 3 0 1 0 .01 6A3 3 0 0 0 19 16Z",
+  bad: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM8.5 8.5l7 7m0-7-7 7",
+  ok: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7.5 12l3 3 6-6",
+  issues: "M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 4v-4a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3ZM12 8v3m0 3h.01",
+  running: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2",
+  unknown: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM8 12h8",
+  spin: "M21.5 12A9.5 9.5 0 1 1 12 2.5",
+  refresh: "M20 9a8.6 8.6 0 0 0-14.4-3L3 9m0-6v6h6m-5 6a8.6 8.6 0 0 0 14.4 3l2.6-3m0 6v-6h-6",
+  close: "M6 6l12 12M6 18 18 6",
+  up: "m6 15 6-6 6 6",
+  down: "m6 9 6 6 6-6",
+  spark: "M10 3c1 6 2 8 8 9-6 1-7 3-8 9-1-6-2-8-8-9 6-1 7-3 8-9ZM19 2v6m-3-3h6",
+}
+export function Icon(props: { name: keyof typeof paths; size?: number; spin?: boolean }) {
+  return <svg aria-hidden="true" width={props.size ?? 15} height={props.size ?? 15} viewBox="0 0 24 24"
+    classList={{ "prm-spin": props.spin }} fill="none" stroke="currentColor" stroke-width="1.8"
+    stroke-linejoin="round" stroke-linecap="round"><path d={paths[props.name]} /></svg>
+}
