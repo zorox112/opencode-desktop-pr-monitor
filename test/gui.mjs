@@ -164,12 +164,16 @@ try {
   await links.first().click()
   assert.equal((await opened()).at(-1), url(147))
   await page.evaluate(() => {
-    fixture.chats[0].rows[0].url = "javascript:alert(1)"
-    delete fixture.chats[0].rows[1].url
+    const rows = fixture.chats[0].rows
+    delete rows[0].url
+    Object.assign(rows[1], { instance: "private", url: "javascript:alert(1)" })
+    Object.assign(rows[2], { instance: "private", url: undefined })
+    Object.assign(rows[3], { instance: "private", url: "https://review.example/CR-9" })
     fixture.change()
   })
   await page.waitForFunction(() => document.querySelectorAll("a.prm-ref").length === 2)
-  assert.match(await dialog.innerText(), /#147/)
+  assert.deepEqual(await links.evaluateAll(items => items.map(a => a.href)), [url(147), "https://review.example/CR-9"])
+  assert.match(await dialog.innerText(), /#146/)
   await page.evaluate(() => fixture.select("empty"))
   await dialog.waitFor({ state: "hidden" })
   assert.equal(await page.locator(".prm-header").count(), 0)

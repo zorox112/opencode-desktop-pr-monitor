@@ -2,6 +2,7 @@ import { execFile } from "node:child_process"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { object, text, type ReviewAdapter, type ReviewRef, type ReviewStatus, type ToolResult } from "./adapter.ts"
+import { githubUrl, prNumber, repo } from "./github-url.ts"
 
 const exec = promisify(execFile)
 async function api(args: string[], signal: AbortSignal): Promise<unknown> {
@@ -12,9 +13,7 @@ async function api(args: string[], signal: AbortSignal): Promise<unknown> {
   return JSON.parse(stdout)
 }
 type Api = typeof api
-const repo = /^[\w.-]+\/[\w.-]+$/
 const sha = /^[a-f\d]{40}$/
-const prNumber = /^[1-9]\d*$/
 
 // Inspect the completed invocation, never re-run it. Reject compound shell syntax:
 // in "gh pr view ...; echo <url>" the final exit code says nothing about a mutation.
@@ -200,9 +199,7 @@ export function interpret(pull: Pull): ReviewStatus {
 export function githubAdapter(request: Api = api): ReviewAdapter {
   return {
     instance: "github.com", createTool: ["shell", "github_create_pull_request"], updateTool: "shell",
-    url({ scope, id }) {
-      if (repo.test(scope) && prNumber.test(id)) return `https://github.com/${scope}/pull/${id}`
-    },
+    url: githubUrl,
     async receipt(call, signal) {
       const write = githubWrite(call)
       if (!write) return
