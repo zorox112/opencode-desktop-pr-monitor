@@ -39,6 +39,13 @@ async function confirmedLink(adapter, event, signal) {
   if (validLink(link)) return link;
 }
 
+// src/github-url.ts
+var repo = /^[\w.-]+\/[\w.-]+$/;
+var prNumber = /^[1-9]\d*$/;
+function githubUrl({ scope, id }) {
+  if (repo.test(scope) && prNumber.test(id)) return `https://github.com/${scope}/pull/${id}`;
+}
+
 // src/github.ts
 var exec = promisify(execFile);
 async function api(args, signal) {
@@ -50,9 +57,7 @@ async function api(args, signal) {
   });
   return JSON.parse(stdout);
 }
-var repo = /^[\w.-]+\/[\w.-]+$/;
 var sha = /^[a-f\d]{40}$/;
-var prNumber = /^[1-9]\d*$/;
 function command(call) {
   const { input, result } = call;
   if (!object(input) || !text(input.command) || input.background) return;
@@ -212,9 +217,7 @@ function githubAdapter(request = api) {
     instance: "github.com",
     createTool: ["shell", "github_create_pull_request"],
     updateTool: "shell",
-    url({ scope, id }) {
-      if (repo.test(scope) && prNumber.test(id)) return `https://github.com/${scope}/pull/${id}`;
-    },
+    url: githubUrl,
     async receipt(call, signal) {
       const write = githubWrite(call);
       if (!write) return;
@@ -746,9 +749,15 @@ var monitor = rpc_exports.define({
 });
 
 // src/index.ts
-function service(first) {
-  const hosts = /* @__PURE__ */ new Set([first]);
-  const current = () => hosts.values().next().value;
+var bundle = new URL(import.meta.url).pathname;
+async function shutdown(server) {
+  server.stop();
+  const instance = await server.ready.catch(() => void 0);
+  await instance?.dispose();
+}
+function service(previous) {
+  const hosts = previous?.hosts ?? /* @__PURE__ */ new Set();
+  const current = () => Array.from(hosts).at(-1);
   let event;
   const notify = () => {
     if (event || !hosts.size) return;
@@ -758,7 +767,8 @@ function service(first) {
       });
     }, 25);
   };
-  const ready = loadAdapters().then(async ({ adapters, errors }) => {
+  const drained = previous ? shutdown(previous) : Promise.resolve();
+  const ready = drained.then(loadAdapters).then(async ({ adapters, errors }) => {
     for (const error of errors) console.warn("PR Monitor:", error);
     const instance = createMonitor({
       get storage() {
@@ -770,7 +780,9 @@ function service(first) {
       get experimental() {
         return current().ctx.experimental;
       },
-      options: first.ctx.options
+      get options() {
+        return current().ctx.options;
+      }
     }, adapters, notify);
     try {
       await instance.restore();
@@ -780,7 +792,7 @@ function service(first) {
       throw error;
     }
   });
-  return { hosts, ready, stop: () => clearTimeout(event) };
+  return { bundle, hosts, ready, stop: () => clearTimeout(event) };
 }
 var shared = Symbol.for("opencode-desktop-pr-monitor.service.v1");
 var runtime = globalThis;
@@ -788,22 +800,21 @@ var index_default = {
   id: monitor.id,
   async setup(ctx) {
     const host = { ctx };
-    const server = runtime[shared] ??= service(host);
+    const server = runtime[shared] ??= service();
+    if (server.bundle !== bundle) Object.assign(server, service(server));
     server.hosts.add(host);
     const cleanup = async () => {
       server.hosts.delete(host);
       if (server.hosts.size) return;
       delete runtime[shared];
-      server.stop();
-      const instance = await server.ready.catch(() => void 0);
-      await instance?.dispose();
+      await shutdown(server);
     };
     try {
-      const instance = await server.ready;
-      const registration = await ctx.rpc.register(monitor, { sync: async (input) => instance.sync(input) });
+      await server.ready;
+      const registration = await ctx.rpc.register(monitor, { sync: async (input) => (await server.ready).sync(input) });
       host.emit = () => registration.events.emit("changed", {});
       await ctx.tool.hook("execute.after", async (event) => {
-        if (event.status === "completed") await instance.observe(event);
+        if (event.status === "completed") await (await server.ready).observe(event);
       });
       return cleanup;
     } catch (error) {
