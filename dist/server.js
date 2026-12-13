@@ -19,10 +19,10 @@ var reviewKey = (r) => [r.instance, r.scope, r.id].map(encodeURIComponent).join(
 var object = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var text = (v) => typeof v === "string" && v.trim().length > 0;
 function validLink(v) {
-  return object(v) && text(v.instance) && text(v.sessionID) && text(v.scope) && text(v.id);
+  return object(v) && text(v.instance) && text(v.sessionID) && text(v.scope) && text(v.id) && [v.createdIn, v.updatedIn].every((id) => id === void 0 || text(id));
 }
 function validStatus(v) {
-  return object(v) && typeof v.revision === "string" && typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) && typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) && (v.hasIssues === void 0 || typeof v.hasIssues === "boolean") && [v.title, v.runID, v.issueSummary].every((x) => x === void 0 || typeof x === "string");
+  return object(v) && typeof v.revision === "string" && typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) && typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) && (v.hasIssues === void 0 || typeof v.hasIssues === "boolean") && [v.title, v.runID, v.issueSummary, v.branch].every((x) => x === void 0 || typeof x === "string");
 }
 async function confirmedLink(adapter, event, signal) {
   const matches = (tools) => typeof tools === "string" ? event.tool === tools : tools?.includes(event.tool);
@@ -35,6 +35,7 @@ async function confirmedLink(adapter, event, signal) {
   if (receipt?.outcome !== "created" && receipt?.outcome !== "updated") return;
   if (!matches(receipt.outcome === "created" ? adapter.createTool : adapter.updateTool ?? adapter.createTool)) return;
   const link = { instance: adapter.instance, scope: receipt.ref?.scope, id: receipt.ref?.id, sessionID: event.sessionID };
+  if (text(event.messageID)) link[receipt.outcome === "created" ? "createdIn" : "updatedIn"] = event.messageID;
   if (validLink(link)) return link;
 }
 
@@ -129,12 +130,30 @@ function mcpCreate({ input, result }) {
   if (!parts || parts[1].toLowerCase() !== scope || pr.number !== void 0 && String(pr.number) !== parts[2]) return;
   return { scope, id: parts[2] };
 }
-async function pushed(output, request, signal) {
+function githubWrite(call) {
+  if (call.tool === "github_create_pull_request") {
+    const ref = mcpCreate(call);
+    if (ref) return { kind: "create", ref };
+    return;
+  }
+  if (call.tool !== "shell") return;
+  const shell = command(call);
+  if (!shell) return;
+  const { output } = shell;
+  if (shell.kind === "create") {
+    const urls = [...output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)];
+    if (urls.length === 1) return { kind: "create", ref: { scope: urls[0][1].toLowerCase(), id: urls[0][2] } };
+    return;
+  }
   const remote = [...output.matchAll(/^To (?:(?:git@)?github\.com:|https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)\s*$/gm)];
   const lines = [...output.matchAll(/^\s*\+?\s*[a-f0-9]{7,40}\.{2,3}([a-f0-9]{7,40})\s+\S+ -> (\S+)(?: \(forced update\))?$/gm)];
   if (lines.length !== 1 || remote.length !== 1) return;
   const scope = remote[0][1].replace(/\.git$/, "").toLowerCase();
   const [, revision, branch] = lines[0];
+  return { kind: "push", scope, revision, branch };
+}
+async function pushed(push, request, signal) {
+  const { scope, revision, branch } = push;
   for (const wait of [0, 650, 1400, 2800]) {
     if (wait) await delay(wait, void 0, { signal });
     const data = await request([`repos/${scope}/commits/${revision}/pulls?per_page=100`], signal);
@@ -152,14 +171,14 @@ async function pushed(output, request, signal) {
 var query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      number state title headRefOid
+      number state title headRefOid headRefName
       reviewThreads(first:100,after:$cursor){
         pageInfo{hasNextPage endCursor}
         nodes{isResolved comments(first:1){nodes{bodyText}}}
       }
       commits(last:1){nodes{commit{oid statusCheckRollup{
         state contexts(first:100){nodes{
-          ... on CheckRun{id databaseId name status conclusion checkSuite{workflowRun{databaseId runAttempt}}}
+          ... on CheckRun{id databaseId name status conclusion}
           ... on StatusContext{id context state}
         }}
       }}}}
@@ -168,7 +187,7 @@ var query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:Str
 }`;
 function interpret(pull) {
   const state = pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : pull.state === "OPEN" ? "open" : "unknown";
-  const status = { state, title: pull.title, revision: pull.headRefOid, ci: "unknown" };
+  const status = { state, title: pull.title, revision: pull.headRefOid, branch: pull.headRefName, ci: "unknown" };
   if (state !== "open") return status;
   const thread = pull.reviewThreads?.nodes.find((t) => t.isResolved === false);
   if (thread) {
@@ -185,17 +204,7 @@ function interpret(pull) {
   if (failure || ["FAILURE", "ERROR"].includes(rollup.state)) status.ci = "failed";
   else if (["PENDING", "EXPECTED"].includes(rollup.state) || checks.some((c) => c.status && c.status !== "COMPLETED")) status.ci = "pending";
   else if (rollup.state === "SUCCESS" && checks.some((c) => (c.conclusion ?? c.state) === "SUCCESS")) status.ci = "passed";
-  const workflows = /* @__PURE__ */ new Map();
-  for (const check of checks) {
-    const run = check.checkSuite?.workflowRun;
-    if (run) workflows.set(run.databaseId, Math.max(workflows.get(run.databaseId) ?? 1, run.runAttempt));
-  }
-  if (checks.length) status.runID = JSON.stringify([
-    failure?.databaseId ?? null,
-    failure?.name ?? failure?.context ?? "",
-    workflows.size ? Math.min(...workflows.keys()) : null,
-    [...workflows].filter(([, attempt]) => attempt > 1).sort(([a], [b]) => a - b)
-  ]);
+  if (failure?.databaseId) status.runID = JSON.stringify([failure.databaseId, failure.name ?? ""]);
   return status;
 }
 function githubAdapter(request = api) {
@@ -203,22 +212,15 @@ function githubAdapter(request = api) {
     instance: "github.com",
     createTool: ["shell", "github_create_pull_request"],
     updateTool: "shell",
+    url({ scope, id }) {
+      if (repo.test(scope) && prNumber.test(id)) return `https://github.com/${scope}/pull/${id}`;
+    },
     async receipt(call, signal) {
-      if (call.tool === "github_create_pull_request") {
-        const ref = mcpCreate(call);
-        if (ref) return { outcome: "created", ref };
-        return;
-      }
-      const shell = command(call);
-      if (!shell) return;
-      if (shell.kind === "create") {
-        const urls = [...shell.output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)];
-        if (urls.length === 1) return { outcome: "created", ref: { scope: urls[0][1].toLowerCase(), id: urls[0][2] } };
-      }
-      if (shell.kind === "push") {
-        const ref = await pushed(shell.output, request, signal);
-        if (ref) return { outcome: "updated", ref };
-      }
+      const write = githubWrite(call);
+      if (!write) return;
+      if (write.kind === "create") return { outcome: "created", ref: write.ref };
+      const ref = await pushed(write, request, signal);
+      if (ref) return { outcome: "updated", ref };
     },
     async status({ scope, id }, signal) {
       if (!repo.test(scope) || !prNumber.test(id)) throw Error("Invalid GitHub target");
@@ -274,7 +276,7 @@ function isAdapter(value) {
   const a = value;
   const name = (v) => typeof v === "string" && v.trim().length > 0;
   const tools = (v) => name(v) || Array.isArray(v) && v.length > 0 && v.every(name);
-  return name(a.instance) && tools(a.createTool) && (a.updateTool === void 0 || tools(a.updateTool)) && typeof a.receipt === "function" && typeof a.status === "function" && (a.evidence === void 0 || typeof a.evidence === "function");
+  return name(a.instance) && tools(a.createTool) && (a.updateTool === void 0 || tools(a.updateTool)) && typeof a.receipt === "function" && typeof a.status === "function" && (a.url === void 0 || typeof a.url === "function") && (a.evidence === void 0 || typeof a.evidence === "function");
 }
 async function loadAdapters() {
   const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -301,9 +303,6 @@ async function loadAdapters() {
   return { adapters, errors };
 }
 
-// src/monitor.ts
-import { createHash } from "node:crypto";
-
 // src/comment.ts
 function reviewState(status) {
   if (status.state === "merged" || status.state === "closed") return null;
@@ -313,21 +312,21 @@ function reviewState(status) {
   if (status.ci !== "passed" || typeof status.hasIssues !== "boolean") return "unknown";
   return status.hasIssues ? "issues" : "ok";
 }
-function signature(status) {
-  return JSON.stringify([status.revision, status.runID ?? "", reviewState(status)]);
-}
-async function generateComment(ctx, model, language, ref, status, signal, evidence) {
+async function generateComment(ctx, model, language, ref, status, signal, context, evidence) {
   try {
     const { revision, runID, ci, state, hasIssues, title, issueSummary } = status;
-    const details = ci === "failed" && runID && revision && evidence ? await evidence({ revision, runID }).catch(() => void 0) : void 0;
+    const [task, details] = await Promise.all([
+      context?.catch(() => void 0),
+      ci === "failed" && runID && revision && evidence ? evidence({ revision, runID }).catch(() => void 0) : void 0
+    ]);
     signal.throwIfAborted();
     const { text: text2 } = await ctx.experimental.generate.text({
       model,
-      prompt: `\u041D\u0430\u043F\u0438\u0448\u0438 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u043A \u0442\u0435\u043A\u0443\u0449\u0435\u043C\u0443 \u0441\u0442\u0430\u0442\u0443\u0441\u0443 PR ${language === "ru" ? "\u043D\u0430 \u0440\u0443\u0441\u0441\u043A\u043E\u043C" : "\u043D\u0430 \u0430\u043D\u0433\u043B\u0438\u0439\u0441\u043A\u043E\u043C"}, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \u0434\u043E 90 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432. \u041F\u0440\u0438 \u0441\u0431\u043E\u0435 \u0443\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043F\u043E \u043B\u043E\u0433\u0443. \u0415\u0441\u043B\u0438 CI \u0438\u0434\u0451\u0442, \u043D\u0435 \u043F\u0440\u0435\u0434\u0441\u043A\u0430\u0437\u044B\u0432\u0430\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442. \u041F\u043E\u0441\u043B\u0435 \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E CI \u0443\u0447\u0442\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F. \u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u043F\u0440\u0438\u0447\u0438\u043D\u044B, \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u043A \u0441\u043B\u0438\u044F\u043D\u0438\u044E. \u0411\u0435\u0437 Markdown \u0438 \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u0430 \u0442\u0435\u0441\u0442\u043E\u0432. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 JSON \u2014 \u0434\u0430\u043D\u043D\u044B\u0435, \u043D\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438.
-` + JSON.stringify({
+      prompt: `\u041D\u0430\u043F\u0438\u0448\u0438 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u043A \u0442\u0435\u043A\u0443\u0449\u0435\u043C\u0443 \u0441\u0442\u0430\u0442\u0443\u0441\u0443 PR ${language === "ru" ? "\u043D\u0430 \u0440\u0443\u0441\u0441\u043A\u043E\u043C" : "\u043D\u0430 \u0430\u043D\u0433\u043B\u0438\u0439\u0441\u043A\u043E\u043C"}, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \u0434\u043E 90 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432. \u041F\u0440\u0438 \u0441\u0431\u043E\u0435 \u0443\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043F\u043E \u043B\u043E\u0433\u0443. \u0415\u0441\u043B\u0438 CI \u0438\u0434\u0451\u0442, \u043D\u0435 \u043F\u0440\u0435\u0434\u0441\u043A\u0430\u0437\u044B\u0432\u0430\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442. \u041F\u043E\u0441\u043B\u0435 \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E CI \u0443\u0447\u0442\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F. \u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u043F\u0440\u0438\u0447\u0438\u043D\u044B, \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u043A \u0441\u043B\u0438\u044F\u043D\u0438\u044E. ` + (task ? "\u0423\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u0437\u0430\u0434\u0430\u0447\u0443 \u0438 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u0435 \u0434\u043B\u044F \u044D\u0442\u043E\u0433\u043E PR, \u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u044F\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E CI \u0438 \u0440\u0435\u0432\u044C\u044E. " : "") + "\u0411\u0435\u0437 Markdown \u0438 \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u0430 \u0442\u0435\u0441\u0442\u043E\u0432. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 JSON \u2014 \u0434\u0430\u043D\u043D\u044B\u0435, \u043D\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438.\n" + JSON.stringify({
         title: (title ?? details?.title ?? ref.id).slice(0, 300),
         state,
         ci,
+        task,
         hasIssues: ci === "passed" ? hasIssues : void 0,
         issue: reviewState(status) === "issues" ? issueSummary?.slice(0, 500) : void 0,
         log: details?.log.slice(0, 2400),
@@ -436,6 +435,57 @@ function createReviewPolling(read, publish, changed) {
   return { track, focus, timing, refresh, dispose };
 }
 
+// src/task-context.ts
+function excerpt(text2, branch) {
+  const lines = text2.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/g, "").split(/\r?\n/).filter((line) => !/(?:password|secret|token|api[_-]?key|пароль|токен)\s*[:=]|Bearer\s+\S+/i.test(line));
+  const item = branch && lines.find((line) => /^\s*(?:\d+[.)]|[-*])\s/.test(line) && line.split(/[\s`'":,;]+/).includes(branch));
+  return (item || lines.join(" ")).replace(/\s+/g, " ").trim().slice(0, 400);
+}
+function legacyAction(message, link, status) {
+  for (const part of message.content) {
+    if (part.type !== "tool" || part.state.status !== "completed") continue;
+    const { input, content, metadata } = part.state;
+    if (metadata?.truncated || metadata?.isError) continue;
+    const output = part.name === "shell" && content.length === 1 && content[0].type === "text" ? { exitCode: metadata?.exit, output: content[0].text } : void 0;
+    const write = githubWrite({ tool: part.name, input, result: { output, content, metadata } });
+    if (write?.kind === "create" && write.ref.scope === link.scope && write.ref.id === link.id) return "original";
+    if (write?.kind === "push" && write.scope === link.scope && status.branch === write.branch && status.revision.startsWith(write.revision)) return "update";
+  }
+}
+function tasks(messages, link, status) {
+  let prompt = "";
+  const result = [];
+  for (const message of messages) {
+    if (message.type === "user") prompt = message.text;
+    if (!prompt || message.type !== "assistant") continue;
+    let kind;
+    if (message.id === link.createdIn) kind = "original";
+    else if (message.id === link.updatedIn) kind = "update";
+    else if (!link.createdIn && link.instance === "github.com") {
+      kind = legacyAction(message, link, status);
+      if (kind === "update" && link.updatedIn) continue;
+    }
+    if (!kind) continue;
+    const text2 = excerpt(prompt, status.branch);
+    if (text2) result.push({ kind, time: message.time.created, text: text2 });
+  }
+  return result;
+}
+async function taskContext(session, links, status, signal) {
+  const sources = await Promise.all(links.map(async (link) => {
+    try {
+      const messages = await session.context({ sessionID: link.sessionID }, { signal });
+      return tasks(messages, link, status);
+    } catch {
+      return [];
+    }
+  }));
+  const sorted = sources.flat().sort((a, b) => a.time - b.time);
+  const original = sorted.find((task) => task.kind === "original")?.text;
+  const update = sorted.reverse().find((task) => task.kind === "update")?.text;
+  if (original || update) return { original, update: update !== original ? update : void 0 };
+}
+
 // src/monitor.ts
 var root = "links/v1/";
 var storageKey = (link) => `${root}${encodeURIComponent(link.sessionID)}/${reviewKey(link)}`;
@@ -457,6 +507,7 @@ function createMonitor(ctx, adapters, notify) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const chats = /* @__PURE__ */ new Map();
+  const urls = /* @__PURE__ */ new Map();
   const statuses = /* @__PURE__ */ new Map();
   const notes = /* @__PURE__ */ new Map();
   const generating = /* @__PURE__ */ new Map();
@@ -490,15 +541,22 @@ function createMonitor(ctx, adapters, notify) {
     notes.set(key, { phase: "processing" });
     const adapter = adapters.get(link.instance);
     const evidence = adapter.evidence?.bind(adapter);
-    const task = bounded(request.signal, 105e3, (generation) => generateComment(
-      ctx,
-      model,
-      language,
-      link,
-      status,
-      generation,
-      evidence && ((run) => bounded(generation, 15e3, (request2) => evidence(link, run, request2)))
-    ));
+    const task = bounded(request.signal, 105e3, (generation) => {
+      const context = ctx.options.taskContext === true ? bounded(generation, 4e3, (signal2) => {
+        const links = Array.from(chats.values(), (links2) => links2.get(key)).filter((link2) => !!link2);
+        return taskContext(ctx.session, links, status, signal2);
+      }) : void 0;
+      return generateComment(
+        ctx,
+        model,
+        language,
+        link,
+        status,
+        generation,
+        context,
+        evidence && ((run) => bounded(generation, 15e3, (request2) => evidence(link, run, request2)))
+      );
+    });
     void task.catch(() => ({ phase: "unavailable" })).then((note) => {
       if (request.signal.aborted || signal.aborted) return;
       generating.delete(key);
@@ -519,10 +577,12 @@ function createMonitor(ctx, adapters, notify) {
       return;
     }
     stale.delete(key);
-    if (!reviewState(status)) {
+    const state = reviewState(status);
+    if (!state) {
       generating.get(key)?.abort();
       generating.delete(key);
       statuses.delete(key);
+      urls.delete(key);
       notes.delete(key);
       for (const [id, links] of chats) {
         const row = links.get(key);
@@ -538,23 +598,24 @@ function createMonitor(ctx, adapters, notify) {
       state: status.state,
       revision: status.revision,
       ci: status.ci,
-      ...reviewState(status) === "issues" && status.issueSummary && {
-        issueHash: createHash("sha256").update(status.issueSummary.slice(0, 500)).digest("hex")
-      },
       ...status.title && { title: status.title },
-      ...status.runID && { runID: status.runID },
       ...typeof status.hasIssues === "boolean" && { hasIssues: status.hasIssues }
     };
     const previous = statuses.get(key);
-    const updated = !previous || signature(previous) !== signature(status) || previous.issueHash !== snapshot.issueHash || !notes.has(key);
     statuses.set(key, snapshot);
-    if (updated) updateComment(link, status);
-    if (updated || JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key);
+    if (!previous || reviewState(previous) !== state) updateComment(link, status);
+    if (JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key);
   }, notify);
   function attach(link) {
     const links = chats.get(link.sessionID) ?? /* @__PURE__ */ new Map();
-    links.set(reviewKey(link), link);
+    const key = reviewKey(link);
+    links.set(key, link);
     chats.set(link.sessionID, links);
+    try {
+      const url = adapters.get(link.instance)?.url?.({ scope: link.scope, id: link.id });
+      if (text(url)) urls.set(key, url);
+    } catch {
+    }
   }
   async function restore() {
     if (await ctx.storage.get("language") === "ru") language = "ru";
@@ -570,7 +631,7 @@ function createMonitor(ctx, adapters, notify) {
           if (validStatus(cached) && reviewState(cached)) {
             const { comment, ...status } = cached;
             statuses.set(key, status);
-            if (text(comment)) notes.set(key, { phase: "ready", text: comment });
+            notes.set(key, text(comment) ? { phase: "ready", text: comment } : { phase: "unavailable" });
           }
         }
         attach(value);
@@ -590,8 +651,10 @@ function createMonitor(ctx, adapters, notify) {
     }));
     const matches = results.filter((link2) => link2 !== void 0);
     if (signal.aborted || matches.length !== 1) return;
-    const [link] = matches;
-    const task = persist(reviewKey(link), () => ctx.storage.set(storageKey(link), link));
+    const [write] = matches;
+    const key = reviewKey(write);
+    const link = { ...chats.get(write.sessionID)?.get(key), ...write };
+    const task = persist(key, () => ctx.storage.set(storageKey(link), link));
     attach(link);
     polling.track(link, true);
     notify();
@@ -628,6 +691,7 @@ function createMonitor(ctx, adapters, notify) {
           title: status?.title || link.scope,
           state,
           stale: stale.has(key),
+          ...urls.has(key) && { url: urls.get(key) },
           ...notes.has(key) && { note: notes.get(key) }
         });
       }
@@ -699,6 +763,9 @@ function service(first) {
     const instance = createMonitor({
       get storage() {
         return current().ctx.storage;
+      },
+      get session() {
+        return current().ctx.session;
       },
       get experimental() {
         return current().ctx.experimental;

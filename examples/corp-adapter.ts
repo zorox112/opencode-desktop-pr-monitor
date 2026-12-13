@@ -7,6 +7,7 @@ export const corp: ReviewAdapter = {
   instance: "review.corp.example",
   createTool: "shell",
   updateTool: "shell",
+  url: ref => `https://review.corp.example/${encodeURIComponent(ref.scope)}/reviews/${encodeURIComponent(ref.id)}`,
 
   // Агент уже выполнил команду. Повторно создавать или обновлять ревью не нужно.
   receipt({ input, result }) {
