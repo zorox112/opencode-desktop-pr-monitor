@@ -5,9 +5,10 @@ var __export = (target, all) => {
 };
 
 // src/load-adapters.ts
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // src/github.ts
 import { execFile } from "node:child_process";
@@ -235,29 +236,44 @@ function isAdapter(value) {
   const tools = (v) => name(v) || Array.isArray(v) && v.length > 0 && v.every(name);
   return name(a.instance) && tools(a.createTool) && typeof a.receipt === "function" && typeof a.status === "function" && (a.url === void 0 || typeof a.url === "function") && (a.evidence === void 0 || typeof a.evidence === "function");
 }
-async function loadAdapters() {
-  const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
-  const directory = join(config, "opencode", "pr-monitor", "adapters");
+async function loadAdapters(adapterPath) {
+  const config = resolve(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
+  const directory = join(config, "pr-monitor", "adapters");
   const adapters = /* @__PURE__ */ new Map([[github.instance, github]]);
   const errors = [];
+  const paths = /* @__PURE__ */ new Set();
+  if (adapterPath !== void 0) {
+    if (typeof adapterPath !== "string" || !/\.(js|mjs|ts)$/.test(adapterPath)) {
+      errors.push("adapterPath: \u043E\u0436\u0438\u0434\u0430\u0435\u0442\u0441\u044F \u043F\u0443\u0442\u044C \u043A \u0444\u0430\u0439\u043B\u0443 .js, .mjs \u0438\u043B\u0438 .ts");
+    } else {
+      paths.add(adapterPath.startsWith("~/") ? join(homedir(), adapterPath.slice(2)) : resolve(config, adapterPath));
+    }
+  }
   const files = await readdir(directory, { withFileTypes: true }).catch((error) => {
     if (error.code !== "ENOENT") errors.push(error.message);
     return [];
   });
   for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!file.isFile() || !/^[\w-]+\.(ts|mjs)$/.test(file.name)) continue;
+    if (file.isFile() && /^[\w-]+\.(js|mjs|ts)$/.test(file.name)) paths.add(join(directory, file.name));
+  }
+  const versions = /* @__PURE__ */ new Map();
+  for (const file of paths) {
     try {
-      const path = join(directory, file.name);
-      const version = (await stat(path)).mtimeMs;
-      const adapter = (await import(`${path}?v=${version}`)).default;
+      const path = await realpath(file);
+      if (versions.has(path)) continue;
+      const info = await stat(path);
+      if (!info.isFile()) throw new Error("\u041E\u0436\u0438\u0434\u0430\u0435\u0442\u0441\u044F \u0444\u0430\u0439\u043B \u0430\u0434\u0430\u043F\u0442\u0435\u0440\u0430");
+      const source = process.versions.bun ? path : pathToFileURL(path).href;
+      const adapter = (await import(`${source}?v=${info.mtimeMs}`)).default;
       if (!isAdapter(adapter)) throw new Error("\u041E\u0436\u0438\u0434\u0430\u0435\u0442\u0441\u044F export default \u0441 \u0438\u043D\u0442\u0435\u0440\u0444\u0435\u0439\u0441\u043E\u043C ReviewAdapter");
       if (adapters.has(adapter.instance)) throw new Error(`\u041F\u043E\u0432\u0442\u043E\u0440\u043D\u044B\u0439 instance: ${adapter.instance}`);
+      versions.set(path, info.mtimeMs);
       adapters.set(adapter.instance, adapter);
     } catch (error) {
-      errors.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
+      errors.push(`${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return { adapters, errors };
+  return { adapters, errors, version: JSON.stringify([...versions]) };
 }
 
 // src/comment.ts
@@ -706,7 +722,7 @@ async function shutdown(server) {
   const instance = await server.ready.catch(() => void 0);
   await instance?.dispose();
 }
-function service(previous) {
+function service(loaded, previous) {
   const hosts = previous?.hosts ?? /* @__PURE__ */ new Set();
   const current = () => Array.from(hosts).at(-1);
   let event;
@@ -719,8 +735,7 @@ function service(previous) {
     }, 25);
   };
   const drained = previous ? shutdown(previous) : Promise.resolve();
-  const ready = drained.then(loadAdapters).then(async ({ adapters, errors }) => {
-    for (const error of errors) console.warn("PR Monitor:", error);
+  const ready = drained.then(async () => {
     const instance = createMonitor({
       get storage() {
         return current().ctx.storage;
@@ -734,7 +749,7 @@ function service(previous) {
       get options() {
         return current().ctx.options;
       }
-    }, adapters, notify);
+    }, loaded.adapters, notify);
     try {
       await instance.restore();
       return instance;
@@ -743,7 +758,7 @@ function service(previous) {
       throw error;
     }
   });
-  return { bundle, hosts, ready, stop: () => clearTimeout(event) };
+  return { bundle, adapterVersion: loaded.version, hosts, ready, stop: () => clearTimeout(event) };
 }
 var shared = Symbol.for("opencode-desktop-pr-monitor.service.v1");
 var runtime = globalThis;
@@ -751,8 +766,10 @@ var index_default = {
   id: monitor.id,
   async setup(ctx) {
     const host = { ctx };
-    const server = runtime[shared] ??= service();
-    if (server.bundle !== bundle) Object.assign(server, service(server));
+    const loaded = await loadAdapters(ctx.options.adapterPath);
+    for (const error of loaded.errors) console.warn("PR Monitor:", error);
+    const server = runtime[shared] ??= service(loaded);
+    if (server.bundle !== bundle || server.adapterVersion !== loaded.version) Object.assign(server, service(loaded, server));
     server.hosts.add(host);
     const cleanup = async () => {
       server.hosts.delete(host);
