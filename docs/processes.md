@@ -101,7 +101,10 @@ flowchart LR
   A -->|No result| U["Unknown"]
   A -->|Success| B{"Unresolved<br/>threads?"}
   B -->|Yes| Y["Open issues"]
-  B -->|No| G["All clear"]
+  B -->|No| C{"Any<br/>approval?"}
+  C -->|Yes| G["All clear"]
+  C -->|No| W["Awaiting review"]
+  style W fill:#e0edff,stroke:#5486db,color:#2056a0
   B -->|Missing data| U
   style R fill:#ffe4e6,stroke:#e45c6a,color:#9f1239
   style Y fill:#fff0c2,stroke:#d69b24,color:#854d0e
@@ -110,9 +113,9 @@ flowchart LR
   style U fill:#e8edf5,stroke:#94a3b8,color:#334155
 ```
 
-A failure, cancellation or timeout takes precedence over pending checks. With passing CI, one unresolved thread is enough for yellow. Green requires checking all pages of review threads. Missing CI results give a neutral indicator.
+With passing CI, one unresolved thread is enough for yellow. If all threads are resolved, the monitor checks each reviewer's latest verdict. The indicator stays blue until there is a current approval. Missing CI results give a neutral indicator.
 
-> **Green means** CI passed and no review threads remain open. It says nothing about required approvals, conflicts or merge policies.
+> **Green on GitHub** means CI passed, all threads are resolved and at least one reviewer approved. Merging may require additional approvals.
 
 <a id="trigger"></a>
 
@@ -199,7 +202,8 @@ With a compatible Session Tree installed, PR Monitor adds a badge to chats with 
 
 ```mermaid
 flowchart LR
-  A["CI failed"] --> B["Open issues"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  A["CI failed"] --> B["Open issues"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  style W fill:#e0edff,stroke:#5486db,color:#2056a0
   style A fill:#ffe4e6,stroke:#e45c6a,color:#9f1239
   style B fill:#fff0c2,stroke:#d69b24,color:#854d0e
   style C fill:#e8edf5,stroke:#94a3b8,color:#334155

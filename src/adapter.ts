@@ -10,6 +10,7 @@ export type ReviewStatus = {
   state: "open" | "merged" | "closed" | "unknown"
   ci: "pending" | "passed" | "failed" | "unknown"
   hasIssues?: boolean
+  approved?: boolean // At least one current approval; omit for services without approval data.
   issueSummary?: string
   title?: string
   branch?: string
@@ -44,6 +45,7 @@ export function validStatus(v: unknown): v is ReviewStatus {
     typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) &&
     typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) &&
     (v.hasIssues === undefined || typeof v.hasIssues === "boolean") &&
+    (v.approved === undefined || typeof v.approved === "boolean") &&
     [v.title, v.runID, v.issueSummary, v.branch].every(x => x === undefined || typeof x === "string")
 }
 
