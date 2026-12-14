@@ -29,7 +29,7 @@ flowchart LR
 
 Older GitHub links may lack the creation message ID. The plugin checks tool results in that chat and saves the matching ID. For a fork, only actions after the fork was created count. If history is temporarily unavailable, it tries again on the next load.
 
-> **After an upgrade.** Confirmed PRs keep their comments. Checking existing links never imports additional PRs from chat history. Older private adapter links without a creation message ID stay hidden.
+> **Finding older PRs.** Run `/pr-init` to check unarchived chat history, including messages before compaction. It only adds open PRs with a confirmed creation result. Repeated scans keep existing comments.
 
 <a id="create"></a>
 
@@ -66,7 +66,7 @@ flowchart LR
 
 `git push` does not look up PRs by branch or commit, change ownership or call the model. At the next poll, chat A sees the current checks for PR 13 even if the commit came from another chat or an external terminal.
 
-> **Example.** An agent creates PR 13 in “Checkout” and pushes a fix from its “Mobile testing” fork. Only “Checkout” shows PR 13.
+> **Scanning forks.** During `/pr-init` each fork counts only actions after its creation. Copies of parent messages are skipped even if the parent is archived. This applies at every depth.
 
 <a id="poll"></a>
 
@@ -228,7 +228,7 @@ flowchart LR
 
 The change appears at the next scheduled or manual refresh. A late model reply cannot bring back a removed row. The conversation remains available.
 
-> **Reopening.** The monitor no longer polls a closed PR. Reopening it on GitHub will not automatically restore it to the list.
+> **Reopening.** The monitor no longer polls a closed PR. If you reopen it on GitHub, run `/pr-init` to restore it to its original, unarchived chat.
 
 <a id="adapters"></a>
 

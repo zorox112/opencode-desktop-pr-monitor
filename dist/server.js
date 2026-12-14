@@ -45,18 +45,7 @@ function githubUrl({ scope, id }) {
   if (repo.test(scope) && prNumber.test(id)) return `https://github.com/${scope}/pull/${id}`;
 }
 
-// src/github.ts
-var exec = promisify(execFile);
-async function api(args, signal) {
-  const { stdout } = await exec("gh", ["api", "--hostname", "github.com", ...args], {
-    signal,
-    timeout: 15e3,
-    maxBuffer: 2 * 1024 * 1024,
-    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" }
-  });
-  return JSON.parse(stdout);
-}
-var sha = /^[a-f\d]{40}$/;
+// src/github-creation.ts
 function cliCreate(call) {
   const { input, result } = call;
   if (!object(input) || !text(input.command) || input.background) return;
@@ -132,6 +121,19 @@ function githubCreation(call) {
   if (call.tool === "github_create_pull_request") return mcpCreate(call);
   if (call.tool === "shell") return cliCreate(call);
 }
+
+// src/github.ts
+var exec = promisify(execFile);
+async function api(args, signal) {
+  const { stdout } = await exec("gh", ["api", "--hostname", "github.com", ...args], {
+    signal,
+    timeout: 15e3,
+    maxBuffer: 2 * 1024 * 1024,
+    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" }
+  });
+  return JSON.parse(stdout);
+}
+var sha = /^[a-f\d]{40}$/;
 var query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
@@ -313,22 +315,36 @@ async function generateComment(ctx, model, language, ref, status, signal, contex
   return { phase: "unavailable" };
 }
 
+// src/history.ts
+function belongsToChat(chat, created) {
+  return !chat.fork || created > chat.time.created;
+}
+function* recordedCalls(chat, messages) {
+  for (const message of messages) {
+    if (message.type !== "assistant" || !belongsToChat(chat, message.time.created)) continue;
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.state.status !== "completed") continue;
+      const { input, content, metadata } = part.state;
+      if (metadata?.truncated || metadata?.isError) continue;
+      const call = { messageID: message.id, created: message.time.created, tool: part.name, input };
+      if (part.name === "shell") {
+        if (input.background || metadata?.exit !== 0 || content.length !== 1 || content[0].type !== "text") continue;
+        yield { ...call, result: { output: { exitCode: 0, output: content[0].text }, metadata } };
+      } else {
+        yield { ...call, result: { content, metadata } };
+      }
+    }
+  }
+}
+
 // src/legacy.ts
 async function creationMessages(session, sessionID, signal) {
   const info = await session.get({ sessionID }, { signal });
   const messages = await session.context({ sessionID }, { signal });
   const found = /* @__PURE__ */ new Map();
-  for (const message of messages) {
-    if (message.type !== "assistant") continue;
-    if (info.fork && message.time.created <= info.time.created) continue;
-    for (const part of message.content) {
-      if (part.type !== "tool" || part.state.status !== "completed") continue;
-      const { input, content, metadata } = part.state;
-      if (metadata?.truncated || metadata?.isError) continue;
-      const output = part.name === "shell" && content.length === 1 && content[0].type === "text" ? { exitCode: metadata?.exit, output: content[0].text } : void 0;
-      const ref = githubCreation({ tool: part.name, input, result: { output, content, metadata } });
-      if (ref) found.set(reviewKey({ instance: "github.com", ...ref }), message.id);
-    }
+  for (const call of recordedCalls(info, messages)) {
+    const ref = githubCreation(call);
+    if (ref) found.set(reviewKey({ instance: "github.com", ...ref }), call.messageID);
   }
   return found;
 }
@@ -375,15 +391,16 @@ function createReviewPolling(read, publish, changed) {
     }
     if (!controller.signal.aborted) finish(job, status);
   }
-  function track(link) {
+  function track(link, checked = false) {
     const key = reviewKey(link);
     if (jobs.has(key)) return false;
-    const job = { link, checked: 0, next: 0, stopped: false };
+    const job = { link, checked: checked ? Date.now() : 0, next: 0, stopped: false };
     jobs.set(key, job);
     const links = sessions.get(link.sessionID) ?? /* @__PURE__ */ new Set();
     links.add(job);
     sessions.set(link.sessionID, links);
-    void check(job);
+    if (checked) schedule(job);
+    else void check(job);
     return true;
   }
   function focus(ids) {
@@ -418,7 +435,7 @@ function createReviewPolling(read, publish, changed) {
     jobs.clear();
     sessions.clear();
   }
-  return { track, focus, timing, refresh, dispose };
+  return { track, has: (key) => jobs.has(key), focus, timing, refresh, dispose };
 }
 
 // src/task-context.ts
@@ -484,7 +501,7 @@ function createMonitor(ctx, adapters, notify) {
     const value = { ...snapshot, ...note?.phase === "ready" && { comment: note.text } };
     return persist(key, () => ctx.storage.set(`status/v1/${key}`, value));
   }
-  function updateComment(link, status) {
+  function updateComment(link, status, historicalTask) {
     const key = reviewKey(link);
     generating.get(key)?.abort();
     const request = new AbortController();
@@ -493,7 +510,7 @@ function createMonitor(ctx, adapters, notify) {
     const adapter = adapters.get(link.instance);
     const evidence = adapter.evidence?.bind(adapter);
     const task = bounded(request.signal, 105e3, (generation) => {
-      const context = ctx.options.taskContext === true ? bounded(generation, 4e3, (signal2) => taskContext(ctx.session, link, status, signal2)) : void 0;
+      const context = ctx.options.taskContext === true ? bounded(generation, 4e3, (signal2) => taskContext(ctx.session, link, status, signal2)).then((task2) => task2 ?? historicalTask, () => historicalTask) : void 0;
       return generateComment(
         ctx,
         model,
@@ -513,12 +530,13 @@ function createMonitor(ctx, adapters, notify) {
       notify();
     });
   }
-  const polling = createReviewPolling(async (link, request) => {
+  async function readStatus(link, request) {
     const adapter = adapters.get(link.instance);
     const result = await bounded(request, 25e3, (signal2) => adapter.status(link, signal2));
     if (!validStatus(result)) throw Error("Invalid adapter response");
     return result;
-  }, (link, status) => {
+  }
+  function publish(link, status, historicalTask) {
     const key = reviewKey(link);
     if (!status) {
       stale.add(key);
@@ -548,11 +566,12 @@ function createMonitor(ctx, adapters, notify) {
     };
     const previous = statuses.get(key);
     statuses.set(key, snapshot);
-    if (!previous || reviewState(previous) !== state) updateComment(link, status);
+    if (!previous || reviewState(previous) !== state) updateComment(link, status, historicalTask);
     if (JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key);
-  }, notify);
-  function attach(link) {
-    if (!polling.track(link)) return false;
+  }
+  const polling = createReviewPolling(readStatus, publish, notify);
+  function attach(link, checked = false) {
+    if (!polling.track(link, checked)) return false;
     const links = chats.get(link.sessionID) ?? /* @__PURE__ */ new Map();
     const key = reviewKey(link);
     links.set(key, link);
@@ -614,21 +633,76 @@ function createMonitor(ctx, adapters, notify) {
       attach(link);
     }
   }
-  async function observe(event) {
+  async function identify(event, parent, counts) {
+    let unavailable = false;
     const results = await Promise.all([...adapters.values()].map(async (adapter) => {
       try {
-        return await bounded(signal, 15e3, (request) => confirmedLink(adapter, event, request));
+        return await bounded(parent, 15e3, (request) => confirmedLink(adapter, event, request));
       } catch {
-        if (!signal.aborted) console.warn("PR Monitor: receipt unavailable from", adapter.instance);
+        unavailable = true;
+        if (!parent.aborted) console.warn("PR Monitor: receipt unavailable from", adapter.instance);
       }
     }));
-    const matches = results.filter((link2) => link2 !== void 0);
-    if (signal.aborted || matches.length !== 1) return;
-    const [link] = matches;
-    if (!attach(link)) return;
+    const matches = results.filter((link) => link !== void 0);
+    if (!parent.aborted && matches.length === 1) return matches[0];
+    if (unavailable && counts) counts.failed++;
+  }
+  async function remember(link, initial, historicalTask) {
+    if (signal.aborted || !attach(link, !!initial)) return false;
     const task = persist(reviewKey(link), () => ctx.storage.set(storageKey(link), link));
+    if (initial) publish(link, initial, historicalTask);
     notify();
     await task;
+    return true;
+  }
+  async function observe(event) {
+    const link = await identify(event, signal);
+    if (link) await remember(link);
+  }
+  const tools = new Set([...adapters.values()].filter((a) => a.instance !== "github.com").flatMap((a) => a.createTool));
+  const historyTools = () => ({ tools: [...tools], taskContext: ctx.options.taskContext === true });
+  const importing = /* @__PURE__ */ new Map();
+  async function importHistory({ sessionID, calls }, request) {
+    const counts = { added: 0, existing: 0, closed: 0, failed: 0 };
+    const scan = AbortSignal.any([signal, request]);
+    const activeChat = async () => {
+      const chat2 = await ctx.session.get({ sessionID }, { signal: scan });
+      if (chat2.time.archived === void 0 && !chat2.parentID) return chat2;
+    };
+    const chat = await activeChat();
+    if (!chat) return counts;
+    for (const { task, ...call } of calls) {
+      scan.throwIfAborted();
+      if (!belongsToChat(chat, call.created) || !text(call.messageID)) continue;
+      const link = await identify({ ...call, sessionID }, scan, counts);
+      if (!link) continue;
+      const key = reviewKey(link);
+      if (polling.has(key)) {
+        counts.existing++;
+        continue;
+      }
+      try {
+        let pending = importing.get(key);
+        if (!pending) {
+          pending = readStatus(link, signal).finally(() => importing.delete(key));
+          importing.set(key, pending);
+        }
+        const status = await pending;
+        scan.throwIfAborted();
+        if (status.state === "merged" || status.state === "closed") counts.closed++;
+        else if (status.state !== "open") counts.failed++;
+        else {
+          if (!await activeChat()) break;
+          scan.throwIfAborted();
+          if (await remember(link, status, task)) counts.added++;
+          else counts.existing++;
+        }
+      } catch {
+        scan.throwIfAborted();
+        counts.failed++;
+      }
+    }
+    return counts;
   }
   function focus() {
     for (const [id, entry] of windows) if (entry.until <= Date.now()) windows.delete(id);
@@ -676,7 +750,7 @@ function createMonitor(ctx, adapters, notify) {
     polling.dispose();
     await Promise.all(writes.values());
   }
-  return { restore, observe, sync, dispose };
+  return { restore, observe, historyTools, importHistory, sync, dispose };
 }
 
 // node_modules/@opencode/schema/dist/rpc.js
@@ -693,10 +767,55 @@ function define(definition) {
 }
 
 // src/rpc.ts
+var historyBatchSize = 8;
 var string = { type: "string", maxLength: 256 };
+var count = { type: "integer", minimum: 0 };
 var monitor = rpc_exports.define({
   id: "opencode-desktop-pr-monitor",
   methods: {
+    historyTools: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { tools: { type: "array", items: string }, taskContext: { type: "boolean" } },
+        required: ["tools", "taskContext"],
+        additionalProperties: false
+      }
+    },
+    importHistory: {
+      input: {
+        type: "object",
+        required: ["sessionID", "calls"],
+        additionalProperties: false,
+        properties: {
+          sessionID: string,
+          calls: {
+            type: "array",
+            minItems: 1,
+            maxItems: historyBatchSize,
+            items: {
+              type: "object",
+              required: ["messageID", "created", "tool", "input", "result"],
+              additionalProperties: false,
+              properties: {
+                messageID: string,
+                created: count,
+                tool: string,
+                input: { type: "object" },
+                result: { type: "object" },
+                task: { type: "string", maxLength: 400 }
+              }
+            }
+          }
+        }
+      },
+      output: {
+        type: "object",
+        required: ["added", "existing", "closed", "failed"],
+        additionalProperties: false,
+        properties: { added: count, existing: count, closed: count, failed: count }
+      }
+    },
     sync: {
       input: {
         type: "object",
@@ -779,7 +898,11 @@ var index_default = {
     };
     try {
       await server.ready;
-      const registration = await ctx.rpc.register(monitor, { sync: async (input) => (await server.ready).sync(input) });
+      const registration = await ctx.rpc.register(monitor, {
+        sync: async (input) => (await server.ready).sync(input),
+        historyTools: async () => (await server.ready).historyTools(),
+        importHistory: async (input, call) => (await server.ready).importHistory(input, call.signal)
+      });
       host.emit = () => registration.events.emit("changed", {});
       await ctx.tool.hook("execute.after", async (event) => {
         if (event.status === "completed") await (await server.ready).observe(event);

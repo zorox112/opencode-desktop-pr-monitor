@@ -42,6 +42,16 @@ The active chat refreshes every **30 seconds**; other chats refresh every **5 mi
 
 With a [Session Tree](https://github.com/zorox112/opencode-desktop-session-tree) build that supports the `chat-badges.v1` extension, click the PR badge next to *another* chat to inspect it without switching. The monitor also works standalone.
 
+### Find PRs in existing chats
+
+Run **`/pr-init`** in OpenCode Desktop or choose **PR Monitor: find PRs in unarchived chats** in the command palette. This is a manual scan and works even when no summary is visible.
+
+- The scan covers unarchived chats and forks across projects on connected servers. It reads stored tool results, including those before compaction. It skips archived chats and subagent sessions.
+- A fork only gets its own creations. If the original chat created #13, its fork created #14 and a nested fork created #15, each shows just one PR. Archiving the original does not move #13 to either fork.
+- Only confirmed **open** PRs are added. Running the command again does not duplicate rows or regenerate comments for tracked PRs. You can run it again after connecting a private adapter.
+
+Use **Stop** in the notification to end the scan early. PRs already added stay linked. The final notification counts chats checked, PRs added, already tracked or closed, and any errors. Run the command again to retry failed checks.
+
 ### What gets linked
 
 - The server links a PR only after confirmed creation in OpenCode. For GitHub.com use a standalone foreground `gh pr create` command with a single PR URL in its output or the `github_create_pull_request` MCP tool.
@@ -84,6 +94,8 @@ Use an absolute path or a path starting with `~/`. Relative paths resolve from `
 The **[JavaScript example](examples/corp-adapter.js)** uses an imaginary `corp` CLI. Replace its commands, URLs and response mapping with yours. You can use a CLI, API or MCP. Pick a stable, unique `instance`, set `createTool` to the exact creation tool name or list of names and implement the methods in the [contract](src/adapter.ts).
 
 The built-in GitHub adapter stays active alongside your file. For multiple adapters, the plugin also discovers `.js`, `.ts` and `.mjs` files in `pr-monitor/adapters/` under the config directory. If two private adapters share an `instance`, the file named in `adapterPath` takes precedence.
+
+During `/pr-init` the server calls the same `receipt` method on stored results of tools listed in `createTool`. For `shell`, `result.output` contains `exitCode` and `output`. Other tools provide `result.content` and `result.metadata`. If the stored result cannot confirm creation, the monitor skips it.
 
 | Method | Contract |
 | --- | --- |
