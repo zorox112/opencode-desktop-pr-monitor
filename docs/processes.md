@@ -234,11 +234,11 @@ The change appears at the next scheduled or manual refresh. A late model reply c
 
 ## 12. Connecting a private review service
 
-An adapter translates creation receipts and review data into a common format. **Git is optional:** the source can be an internal CLI, API or MCP tool.
+An adapter is **one JavaScript file** with a default export. It translates creation receipts and review data into a common format. The source can be an internal CLI, API or MCP tool. Git is optional.
 
 ```mermaid
 flowchart LR
-  A["Private adapter"] --> B["receipt: confirm creation"]
+  A["adapterPath<br/>path to the .js file"] --> B["receipt: confirm creation"]
   A --> C["status: read CI and reviews"]
   A --> D["url: link to the review"]
   A --> E["evidence: explain a failure"]
@@ -250,7 +250,7 @@ flowchart LR
 
 A unique `instance`, `createTool` and the `receipt` and `status` methods are required. The `url` and `evidence` methods are optional. An invalid file or duplicate `instance` is skipped without disabling other adapters.
 
-> **Installation.** Put a `.ts` or `.mjs` file with `export default` in `~/.config/opencode/pr-monitor/adapters/` on the server. The plugin respects `XDG_CONFIG_HOME`. Run `/reload` after editing.
+> **Installation.** Set `options.adapterPath` in PR Monitor to a path such as `~/Work/review-adapter.js`. The file loads in place without a build. Run `/reload` after editing.
 
 <a id="release"></a>
 

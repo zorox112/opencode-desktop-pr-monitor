@@ -3,7 +3,7 @@ import { OpenCode } from "@opencode/client"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
@@ -15,9 +15,12 @@ const plugin = resolve(process.env.PLUGIN_DIR ?? ".")
 const home = mkdtempSync(resolve(tmpdir(), "opencode-monitor-"))
 const config = `${home}/config/opencode`
 const folder = `${config}/pr-monitor/adapters`
+const adapter = "My Tools/Ревью команды.js"
+const source = readFileSync(`${plugin}/examples/corp-adapter.js`, "utf8")
 mkdirSync(folder, { recursive: true })
 mkdirSync(`${home}/bin`)
-copyFileSync(`${plugin}/examples/corp-adapter.ts`, `${folder}/private.ts`)
+mkdirSync(`${home}/My Tools`)
+writeFileSync(`${home}/${adapter}`, source)
 writeFileSync(`${folder}/bad.mjs`, "export default {}")
 writeFileSync(`${home}/bin/corp`, `#!/bin/sh
 case "$*" in
@@ -70,7 +73,7 @@ const model = createServer(async (req, res) => {
 model.listen(0, "127.0.0.1")
 await once(model, "listening")
 writeFileSync(`${config}/opencode.json`, JSON.stringify({
-  model: "fixture/fixture", plugins: [{ package: plugin, options: { taskContext: true } }],
+  model: "fixture/fixture", plugins: [{ package: plugin, options: { taskContext: true, adapterPath: `~/${adapter}` } }],
   policies: [{ action: "provider.use", resource: "*", effect: "deny" }, { action: "provider.use", resource: "fixture", effect: "allow" }],
   providers: { fixture: {
     env: ["FIXTURE_KEY"], package: "@opencode/ai/providers/openai-compatible",
@@ -145,8 +148,10 @@ try {
   await expect(1, "bad", parent.id)
   assert.deepEqual((await sync()).chats.map(c => c.id), [parent.id])
   assert.equal(comments.length, 1)
+  writeFileSync(`${home}/${adapter}`, source.replace("/reviews/", "/changes/"))
   await client.location.reload({})
   await expect(1, "bad")
+  assert.equal((await sync()).chats[0].rows[0].url, "https://review.corp.example/shop/changes/CR-91")
   assert.equal(comments.length, 1)
   status("RUNNING")
   await expect(1, "running", parent.id)
@@ -170,7 +175,7 @@ try {
   assert.deepEqual(await context(parent.id), original)
   assert.deepEqual(await context(fork.id), forked)
   assert.equal((await client.session.list({})).data.length, 2)
-  console.log("PASS OpenCode: creation only, isolated fork, original task, 4 status-only generations, reload, merge and clean histories")
+  console.log("PASS OpenCode: external JS adapter, live edit, creation only, isolated fork, original task, 4 status-only generations, merge and clean histories")
 } finally {
   clearTimeout(timeout)
   if (child.exitCode === null && child.signalCode === null) {

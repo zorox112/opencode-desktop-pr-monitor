@@ -1,14 +1,15 @@
-// Пример внутренней СКВ. Команды corp и названия полей условные.
+// Один файл: укажите его путь в options.adapterPath.
+// Замените условные команды corp и поля ответа на команды и поля вашей СКВ.
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import type { ReviewAdapter, ReviewRef } from "../src/adapter.ts"
 
-export const corp: ReviewAdapter = {
+export default {
   instance: "review.corp.example",
   createTool: "shell",
   url: ref => `https://review.corp.example/${encodeURIComponent(ref.scope)}/reviews/${encodeURIComponent(ref.id)}`,
 
   // Агент уже выполнил команду. Проверяем только результат создания ревью.
+  /** @returns {{ outcome: "created", ref: { scope: string, id: string } } | undefined} */
   receipt({ input, result }) {
     if (!object(input) || input.background || !text(input.command)) return
     if (input.command.trim() !== "corp review create --json") return
@@ -17,7 +18,7 @@ export const corp: ReviewAdapter = {
     const shell = result.output
     if (!object(shell) || shell.exitCode !== 0 || !text(shell.output)) return
     if (object(result.metadata) && result.metadata.truncated) return
-    let data: unknown
+    let data
     try { data = JSON.parse(shell.output) } catch { return }
     if (!object(data) || !text(data.space) || !text(data.reviewID) || !/^CR-\d+$/.test(data.reviewID)) return
 
@@ -48,18 +49,16 @@ export const corp: ReviewAdapter = {
 
 // Фоновые запросы только на чтение, через уже настроенный CLI на сервере OpenCode.
 const exec = promisify(execFile)
-async function read(command: "status" | "failure", ref: ReviewRef, signal: AbortSignal, extra: string[] = []) {
+async function read(command, ref, signal, extra = []) {
   const args = ["review", command, `--space=${ref.scope}`, `--id=${ref.id}`, ...extra, "--json"]
   const { stdout } = await exec("corp", args, { signal, timeout: 10_000, maxBuffer: 256 * 1024 })
-  const r: unknown = JSON.parse(stdout)
+  const r = JSON.parse(stdout)
   if (!object(r) || r.space !== ref.scope || r.reviewID !== ref.id) throw new Error("Ответ не соответствует ревью")
   return r
 }
 
-function map<T extends string>(value: unknown, states: Record<string, T>) {
+function map(value, states) {
   return typeof value === "string" && Object.hasOwn(states, value) ? states[value] : "unknown"
 }
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v)
-const text = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0
-
-export default corp
+const object = v => !!v && typeof v === "object" && !Array.isArray(v)
+const text = v => typeof v === "string" && v.trim().length > 0

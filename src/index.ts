@@ -8,6 +8,7 @@ import { monitor, type Sync } from "./rpc.ts"
 type Host = { ctx: Plugin.Context; emit?: () => Promise<void> }
 type Service = {
   bundle: string
+  adapterVersion: string
   hosts: Set<Host>
   ready: Promise<ReturnType<typeof createMonitor>>
   stop(): void
@@ -20,7 +21,7 @@ async function shutdown(server: Service) {
   await instance?.dispose()
 }
 
-function service(previous?: Service): Service {
+function service(loaded: Awaited<ReturnType<typeof loadAdapters>>, previous?: Service): Service {
   const hosts = previous?.hosts ?? new Set<Host>()
   const current = () => Array.from(hosts).at(-1)!
   let event: ReturnType<typeof setTimeout> | undefined
@@ -32,14 +33,13 @@ function service(previous?: Service): Service {
     }, 25)
   }
   const drained = previous ? shutdown(previous) : Promise.resolve()
-  const ready = drained.then(loadAdapters).then(async ({ adapters, errors }) => {
-    for (const error of errors) console.warn("PR Monitor:", error)
+  const ready = drained.then(async () => {
     const instance = createMonitor({
       get storage() { return current().ctx.storage },
       get session() { return current().ctx.session },
       get experimental() { return current().ctx.experimental },
       get options() { return current().ctx.options },
-    }, adapters, notify)
+    }, loaded.adapters, notify)
     try {
       await instance.restore()
       return instance
@@ -48,7 +48,7 @@ function service(previous?: Service): Service {
       throw error
     }
   })
-  return { bundle, hosts, ready, stop: () => clearTimeout(event) }
+  return { bundle, adapterVersion: loaded.version, hosts, ready, stop: () => clearTimeout(event) }
 }
 const shared = Symbol.for("opencode-desktop-pr-monitor.service.v1")
 const runtime = globalThis as typeof globalThis & { [shared]?: ReturnType<typeof service> }
@@ -57,10 +57,12 @@ export default {
   id: monitor.id,
   async setup(ctx) {
     const host: Host = { ctx }
-    const server = runtime[shared] ??= service()
-    // Locations can overlap during a package update. Retire the old scheduler
-    // before restoring its cache, keeping the registry used by existing hosts.
-    if (server.bundle !== bundle) Object.assign(server, service(server))
+    const loaded = await loadAdapters(ctx.options.adapterPath)
+    for (const error of loaded.errors) console.warn("PR Monitor:", error)
+    const server = runtime[shared] ??= service(loaded)
+    // Locations can overlap during /reload. Replace the shared scheduler once
+    // when the bundle, adapter path or adapter contents change.
+    if (server.bundle !== bundle || server.adapterVersion !== loaded.version) Object.assign(server, service(loaded, server))
     server.hosts.add(host)
     const cleanup = async () => {
       server.hosts.delete(host)

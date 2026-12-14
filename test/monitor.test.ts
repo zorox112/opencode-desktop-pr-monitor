@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { createMonitor } from "../src/monitor.ts"
 import type { ReviewAdapter, ReviewStatus } from "../src/adapter.ts"
-import { corp } from "../examples/corp-adapter.ts"
+import corp from "../examples/corp-adapter.js"
 
 const view = { window: "desktop", active: "parent", language: "ru" }
 const published = (sessionID: string, create = false, exitCode = 0) => ({

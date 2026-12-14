@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, rename, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -34,10 +34,10 @@ test("overlapping package upgrades replace a shared scheduler once and preserve 
     return (await import(file)).default
   }
   let restores = 0
-  async function mount(plugin: Awaited<ReturnType<typeof version>>) {
+  async function mount(plugin: Awaited<ReturnType<typeof version>>, adapterPath?: string) {
     let sync!: (input: { window: string; active: string }) => Promise<Snapshot>
     const cleanup = await plugin.setup({
-      options: {}, tool: { hook() {} },
+      options: { adapterPath }, tool: { hook() {} },
       rpc: { register(_: unknown, methods: { sync: typeof sync }) {
         sync = methods.sync
         return { events: { async emit() {} } }
@@ -62,4 +62,25 @@ test("overlapping package upgrades replace a shared scheduler once and preserve 
     assert.deepEqual(row.note, { phase: "ready", text: "Cached" })
   }
   assert.equal(restores, 2)
+
+  // Reload one location while the others are still serving the old configuration.
+  await rename(join(folder, "2.mjs"), join(dir, "retired2.mjs"))
+  const adapterPath = join(dir, "Private review.js")
+  const change = (route: string) => writeFile(adapterPath, `export default {
+    instance:"private", createTool:"create", receipt(){}, url:()=>"https://review.example/${route}/42",
+    async status(){ return ${JSON.stringify(status)} }
+  }`)
+  await change("external")
+  // Keep the two writes distinct even on filesystems with coarse timestamps.
+  await utimes(adapterPath, 1, 1)
+  const external = await mount(next, adapterPath)
+  assert.equal((await first()).url, "https://review.example/external/42")
+  await change("reloaded")
+  await Promise.all([mount(next, adapterPath), mount(next, adapterPath)])
+  for (const read of [first, ...views, external]) {
+    const row = await read()
+    assert.equal(row.url, "https://review.example/reloaded/42")
+    assert.deepEqual(row.note, { phase: "ready", text: "Cached" })
+  }
+  assert.equal(restores, 4)
 })

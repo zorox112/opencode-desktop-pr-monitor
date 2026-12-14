@@ -67,9 +67,23 @@ When generating a comment, the plugin looks up the creation message by ID and se
 
 ## Private adapters
 
-Use your own CLI, API or MCP tools, including review systems **without Git**. Put a trusted `.ts` or `.mjs` file with a default export in `~/.config/opencode/pr-monitor/adapters/` on the server (`$XDG_CONFIG_HOME/opencode/pr-monitor/adapters/` if set), then run `/reload`. Private files live outside the public package and survive updates.
+For a private review service, including one **without Git**, you only need one `.js` file with a default export. Save it anywhere on the OpenCode server and set `options.adapterPath` on the existing PR Monitor entry in your global `opencode.json(c)`:
 
-Start with the [contract](src/adapter.ts) and [example](examples/corp-adapter.ts). The example uses an imaginary `corp` CLI; replace its commands and mapping. The type-only import is erased at runtime. Pick a stable, unique `instance`, and set `createTool` to the exact creation tool name or list of names.
+```json
+{
+  "package": "github:zorox112/opencode-desktop-pr-monitor#stable",
+  "options": {
+    "taskContext": true,
+    "adapterPath": "~/Work/review-adapter.js"
+  }
+}
+```
+
+Use an absolute path or a path starting with `~/`. Relative paths resolve from `~/.config/opencode/` (or `$XDG_CONFIG_HOME/opencode/`). Run `/reload` after editing the file. The plugin loads it in place, without a build, `package.json` or a copy in the plugins folder. PR Monitor updates leave the file alone.
+
+The **[JavaScript example](examples/corp-adapter.js)** uses an imaginary `corp` CLI. Replace its commands, URLs and response mapping with yours. You can use a CLI, API or MCP. Pick a stable, unique `instance`, set `createTool` to the exact creation tool name or list of names and implement the methods in the [contract](src/adapter.ts).
+
+The built-in GitHub adapter stays active alongside your file. For multiple adapters, the plugin also discovers `.js`, `.ts` and `.mjs` files in `pr-monitor/adapters/` under the config directory. If two private adapters share an `instance`, the file named in `adapterPath` takes precedence.
 
 | Method | Contract |
 | --- | --- |
