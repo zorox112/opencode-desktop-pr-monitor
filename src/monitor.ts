@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { confirmedLink, object, reviewKey, text, validLink, validStatus, type ReviewAdapter, type ReviewLink, type ReviewStatus, type ToolResult } from "./adapter.ts"
 import { generateComment, reviewState } from "./comment.ts"
+import { creationMessages } from "./legacy.ts"
 import { createReviewPolling } from "./polling.ts"
 import { taskContext } from "./task-context.ts"
 import type { Chat, Note, ReviewRow, Snapshot, Sync } from "./rpc.ts"
@@ -65,10 +66,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     const evidence = adapter.evidence?.bind(adapter)
     const task = bounded(request.signal, 105_000, generation => {
       const context = ctx.options.taskContext === true
-        ? bounded(generation, 4_000, signal => {
-          const links = Array.from(chats.values(), links => links.get(key)).filter(link => !!link)
-          return taskContext(ctx.session, links, status, signal)
-        })
+        ? bounded(generation, 4_000, signal => taskContext(ctx.session, link, status, signal))
         : undefined
       return generateComment(ctx, model, language, link, status, generation, context,
         evidence && (run => bounded(generation, 15_000, request => evidence(link, run, request))))
@@ -101,13 +99,10 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
       statuses.delete(key)
       urls.delete(key)
       notes.delete(key)
-      for (const [id, links] of chats) {
-        const row = links.get(key)
-        if (!row) continue
-        links.delete(key)
-        if (!links.size) chats.delete(id)
-        void persist(key, () => ctx.storage.remove(storageKey(row)))
-      }
+      const links = chats.get(link.sessionID)!
+      links.delete(key)
+      if (!links.size) chats.delete(link.sessionID)
+      void persist(key, () => ctx.storage.remove(storageKey(link)))
       void persist(key, () => ctx.storage.remove(`status/v1/${key}`))
       return
     }
@@ -123,6 +118,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
   }, notify)
 
   function attach(link: ReviewLink) {
+    if (!polling.track(link)) return false
     const links = chats.get(link.sessionID) ?? new Map<string, ReviewLink>()
     const key = reviewKey(link)
     links.set(key, link)
@@ -133,31 +129,62 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     } catch {
       // An optional link formatter cannot interrupt tracking.
     }
+    return true
   }
 
   async function restore() {
     if (await ctx.storage.get("language") === "ru") language = "ru"
     let after: string | undefined
     const saved: ReviewLink[] = []
+    // Older versions shared a status and comment across several chat links.
+    const references = new Map<string, number>()
     do {
       const page = await ctx.storage.scan({ prefix: root, after, limit: 100 })
       for (const { value } of page.entries) {
         if (!validLink(value) || !adapters.has(value.instance)) continue
-        const key = reviewKey(value)
-        if (!statuses.has(key)) {
-          const cached = await ctx.storage.get(`status/v1/${key}`)
-          if (validStatus(cached) && reviewState(cached)) {
-            const { comment, ...status } = cached as ReviewStatus & { comment?: string }
-            statuses.set(key, status)
-            notes.set(key, text(comment) ? { phase: "ready", text: comment } : { phase: "unavailable" })
-          }
-        }
-        attach(value)
         saved.push(value)
+        const key = reviewKey(value)
+        references.set(key, (references.get(key) ?? 0) + 1)
       }
       after = page.next
     } while (after)
-    for (const link of saved) polling.track(link)
+
+    // Validate unmarked GitHub links once per chat, including when a fork
+    // contains a copy of the parent's creation receipt. No model calls here.
+    const legacy = new Map<string, Map<string, string> | undefined>()
+    for (const value of saved) {
+      const { sessionID, instance, scope, id } = value
+      const key = reviewKey(value)
+      let { createdIn } = value
+      if (!createdIn) {
+        if (instance !== "github.com") continue
+        if (!legacy.has(sessionID)) {
+          const found = await bounded(signal, 4_000, s => creationMessages(ctx.session, sessionID, s)).catch(() => undefined)
+          legacy.set(sessionID, found)
+        }
+        const found = legacy.get(sessionID)
+        if (!found) continue // Retain the record for a later reload if history is unavailable.
+        createdIn = found.get(key)
+        if (!createdIn) {
+          const remaining = references.get(key)! - 1
+          references.set(key, remaining)
+          await persist(key, async () => {
+            await ctx.storage.remove(storageKey(value))
+            if (!remaining) await ctx.storage.remove(`status/v1/${key}`)
+          })
+          continue
+        }
+      }
+      const link = { sessionID, instance, scope, id, createdIn }
+      if (!value.createdIn || "updatedIn" in value) await persist(key, () => ctx.storage.set(storageKey(link), link))
+      const cached = await ctx.storage.get(`status/v1/${key}`)
+      if (validStatus(cached) && reviewState(cached)) {
+        const { comment, ...status } = cached as ReviewStatus & { comment?: string }
+        statuses.set(key, status)
+        notes.set(key, text(comment) ? { phase: "ready", text: comment } : { phase: "unavailable" })
+      }
+      attach(link)
+    }
   }
 
   async function observe(event: ToolResult & { sessionID: string; messageID?: string }) {
@@ -170,12 +197,9 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     }))
     const matches = results.filter(link => link !== undefined)
     if (signal.aborted || matches.length !== 1) return
-    const [write] = matches
-    const key = reviewKey(write)
-    const link = { ...chats.get(write.sessionID)?.get(key), ...write }
-    const task = persist(key, () => ctx.storage.set(storageKey(link), link))
-    attach(link)
-    polling.track(link, true)
+    const [link] = matches
+    if (!attach(link)) return
+    const task = persist(reviewKey(link), () => ctx.storage.set(storageKey(link), link))
     notify()
     await task
   }

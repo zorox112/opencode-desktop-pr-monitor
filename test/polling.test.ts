@@ -6,7 +6,7 @@ import type { ReviewStatus } from "../src/adapter.ts"
 
 const ref = { instance: "a", scope: "repo", sessionID: "chat", id: "1" }
 const clean: ReviewStatus = { state: "open", ci: "passed", hasIssues: false, revision: "a" }
-test("active 30s, background 5min; a shared PR gets one request, closed PRs stop", async t => {
+test("only the creating chat controls the 30s / 5min schedule; closed PRs stop", async t => {
   t.mock.timers.enable({ apis:["Date","setTimeout"], now:1 })
   const reads: string[] = []
   let close = false
@@ -17,18 +17,18 @@ test("active 30s, background 5min; a shared PR gets one request, closed PRs stop
   t.after(p.dispose)
   p.focus(["chat"])
   p.track(ref)
-  p.track({...ref,sessionID:"fork"})
+  assert.equal(p.track({...ref,sessionID:"fork"}),false)
   p.track({...ref,sessionID:"other",id:"2"})
   await setImmediate()
   assert.deepEqual(reads.splice(0),["1","2"])
-  p.focus(["fork","chat"])
+  p.focus(["chat"])
   t.mock.timers.tick(29_999)
   assert.deepEqual(reads,[])
   t.mock.timers.tick(1)
   p.refresh("fork")
   await setImmediate()
   assert.deepEqual(reads.splice(0),["1"])
-  p.focus([])
+  p.focus(["fork"])
   t.mock.timers.tick(269_999)
   assert.deepEqual(reads,[])
   t.mock.timers.tick(1)
@@ -44,19 +44,18 @@ test("active 30s, background 5min; a shared PR gets one request, closed PRs stop
   assert.deepEqual(reads,["2"])
 })
 
-test("mutation while a request is running supersedes it and unload cancels outstanding work", async () => {
+test("duplicate creation cannot restart a request and unload cancels outstanding work", async () => {
   const pending: ((s:ReviewStatus)=>void)[] = []
   const published: string[] = []
   const p = createReviewPolling(()=>new Promise(resolve=>pending.push(resolve)),(_,s)=>published.push(s!.revision))
   p.track(ref)
-  p.track(ref,true)
+  p.track(ref)
   pending.shift()!(clean)
   await setImmediate()
-  pending.shift()!({...clean,revision:"b"})
-  await setImmediate()
+  assert.equal(pending.length,0)
   p.refresh("chat")
   p.dispose()
   pending.shift()!({...clean,revision:"c"})
   await setImmediate()
-  assert.deepEqual(published,["b"])
+  assert.deepEqual(published,["a"])
 })

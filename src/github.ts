@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process"
-import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { object, text, type ReviewAdapter, type ReviewRef, type ReviewStatus, type ToolResult } from "./adapter.ts"
 import { githubUrl, prNumber, repo } from "./github-url.ts"
@@ -16,15 +15,15 @@ type Api = typeof api
 const sha = /^[a-f\d]{40}$/
 
 // Inspect the completed invocation, never re-run it. Reject compound shell syntax:
-// in "gh pr view ...; echo <url>" the final exit code says nothing about a mutation.
-function command(call: ToolResult) {
+// in "gh pr view ...; echo <url>" the final exit code says nothing about creation.
+function cliCreate(call: ToolResult) {
   const { input, result } = call
   if (!object(input) || !text(input.command) || input.background) return
   if (object(result.metadata) && result.metadata.truncated) return
   const shell = result.output
   if (!object(shell) || shell.exitCode !== 0 || !text(shell.output)) return
   const cmd = input.command.trim().replace(/\\\r?\n/g, "")
-  // Keep quoted flags (including "--dry-run") and spaces in a quoted -C path.
+  // Keep quoted flags (including "--dry-run") and spaces in titles and bodies.
   const words: string[] = []
   const tokens = /[ \t]+|'([^']*)'|"((?:\\.|[^"\\`$])*)"|([^ \t\r\n;&|<>()`$\\'"]+)/y
   let separated = true
@@ -37,17 +36,11 @@ function command(call: ToolResult) {
     else words[words.length - 1] += word
     separated = false
   }
-  const program = words.shift()?.split("/").at(-1)
-  if (program === "git") {
-    while (words[0] === "-C" || words[0] === "-c") words.splice(0, 2)
-    if (words.shift() !== "push" || words.some(w => /^--dry-run(?:=|$)|^-[a-zA-Z]*n[a-zA-Z]*$/.test(w))) return
-    return { kind: "push", output: shell.output }
-  }
-  if (program === "gh") {
-    if (words[0] === "--repo" || words[0] === "-R") words.splice(0, 2)
-    if (words.shift() !== "pr" || words.shift() !== "create" || words.some(w => /^(?:--dry-run|--web|-w)(?:=|$)/.test(w))) return
-    return { kind: "create", output: shell.output }
-  }
+  if (words.shift()?.split("/").at(-1) !== "gh") return
+  if (words[0] === "--repo" || words[0] === "-R") words.splice(0, 2)
+  if (words.shift() !== "pr" || words.shift() !== "create" || words.some(w => /^(?:--dry-run|--web|-w)(?:=|$)/.test(w))) return
+  const urls = [...shell.output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)]
+  if (urls.length === 1) return { scope: urls[0][1].toLowerCase(), id: urls[0][2] }
 }
 
 // OpenCode emits the concrete MCP invocation even when the agent uses Code Mode.
@@ -95,51 +88,9 @@ function mcpCreate({ input, result }: ToolResult) {
   return { scope, id: parts[2] }
 }
 
-// Parsing is also used to locate the original task for pre-message-ID links.
-// Never replay a command or query GitHub while reading session history.
-export function githubWrite(call: ToolResult) {
-  if (call.tool === "github_create_pull_request") {
-    const ref = mcpCreate(call)
-    if (ref) return { kind: "create" as const, ref }
-    return
-  }
-  if (call.tool !== "shell") return
-  const shell = command(call)
-  if (!shell) return
-  const { output } = shell
-  if (shell.kind === "create") {
-    const urls = [...output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)]
-    if (urls.length === 1) return { kind: "create" as const, ref: { scope: urls[0][1].toLowerCase(), id: urls[0][2] } }
-    return
-  }
-  const remote = [...output.matchAll(/^To (?:(?:git@)?github\.com:|https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)\s*$/gm)]
-  const lines = [...output.matchAll(/^\s*\+?\s*[a-f0-9]{7,40}\.{2,3}([a-f0-9]{7,40})\s+\S+ -> (\S+)(?: \(forced update\))?$/gm)]
-  if (lines.length !== 1 || remote.length !== 1) return
-  const scope = remote[0][1].replace(/\.git$/, "").toLowerCase()
-  const [, revision, branch] = lines[0]
-  return { kind: "push" as const, scope, revision, branch }
-}
-
-async function pushed(push: { scope: string; revision: string; branch: string }, request: Api, signal: AbortSignal) {
-  const { scope, revision, branch } = push
-  // A branch name alone is not evidence. GitHub must associate the pushed commit
-  // with exactly one open PR and report it as the current head of the same ref.
-  // Immediately after a push GitHub can already list the PR for the new commit
-  // but still return its *previous* head. Keep the SHA check, retry that race.
-  for (const wait of [0, 650, 1400, 2800]) {
-    if (wait) await delay(wait, undefined, { signal })
-    const data = await request([`repos/${scope}/commits/${revision}/pulls?per_page=100`], signal)
-    if (!Array.isArray(data) || data.length === 100) return
-    const matches = data.filter(pr => pr?.state === "open" && pr.head?.ref === branch &&
-      pr.head?.repo?.full_name?.toLowerCase() === scope)
-    if (matches.length > 1 || (!matches.length && data.length)) return
-    const [match] = matches
-    if (!match || !sha.test(match.head.sha) || !match.head.sha.startsWith(revision)) continue
-    const base = match.base?.repo?.full_name
-    const id = String(match.number)
-    if (text(base) && repo.test(base) && prNumber.test(id)) return { scope: base.toLowerCase(), id }
-    return
-  }
+export function githubCreation(call: ToolResult) {
+  if (call.tool === "github_create_pull_request") return mcpCreate(call)
+  if (call.tool === "shell") return cliCreate(call)
 }
 
 const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String){
@@ -198,14 +149,11 @@ export function interpret(pull: Pull): ReviewStatus {
 
 export function githubAdapter(request: Api = api): ReviewAdapter {
   return {
-    instance: "github.com", createTool: ["shell", "github_create_pull_request"], updateTool: "shell",
+    instance: "github.com", createTool: ["shell", "github_create_pull_request"],
     url: githubUrl,
-    async receipt(call, signal) {
-      const write = githubWrite(call)
-      if (!write) return
-      if (write.kind === "create") return { outcome: "created", ref: write.ref }
-      const ref = await pushed(write, request, signal)
-      if (ref) return { outcome: "updated", ref }
+    receipt(call) {
+      const ref = githubCreation(call)
+      if (ref) return { outcome: "created", ref }
     },
     async status({ scope, id }: ReviewRef, signal) {
       if (!repo.test(scope) || !prNumber.test(id)) throw Error("Invalid GitHub target")

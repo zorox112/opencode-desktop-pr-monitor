@@ -6,14 +6,12 @@ import type { ReviewAdapter, ReviewRef } from "../src/adapter.ts"
 export const corp: ReviewAdapter = {
   instance: "review.corp.example",
   createTool: "shell",
-  updateTool: "shell",
   url: ref => `https://review.corp.example/${encodeURIComponent(ref.scope)}/reviews/${encodeURIComponent(ref.id)}`,
 
-  // Агент уже выполнил команду. Повторно создавать или обновлять ревью не нужно.
+  // Агент уже выполнил команду. Проверяем только результат создания ревью.
   receipt({ input, result }) {
     if (!object(input) || input.background || !text(input.command)) return
-    const cmd = /^corp review (create|publish (CR-\d+)) --json$/.exec(input.command.trim())
-    if (!cmd) return
+    if (input.command.trim() !== "corp review create --json") return
 
     // В OpenCode 2.4.2 даже завершившийся с ошибкой shell может иметь status: "completed".
     const shell = result.output
@@ -23,9 +21,7 @@ export const corp: ReviewAdapter = {
     try { data = JSON.parse(shell.output) } catch { return }
     if (!object(data) || !text(data.space) || !text(data.reviewID) || !/^CR-\d+$/.test(data.reviewID)) return
 
-    const ref = { scope: data.space, id: data.reviewID }
-    if (cmd[1] === "create" && data.outcome === "CREATED") return { outcome: "created", ref }
-    if (cmd[2] === ref.id && data.outcome === "REVISION_PUBLISHED") return { outcome: "updated", ref }
+    if (data.outcome === "CREATED") return { outcome: "created", ref: { scope: data.space, id: data.reviewID } }
   },
 
   async status(ref, signal) {

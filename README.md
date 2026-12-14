@@ -6,9 +6,9 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/zorox112/opencode-desktop-pr-monitor/release.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/zorox112/opencode-desktop-pr-monitor/actions)
 [![OpenCode Desktop](https://img.shields.io/badge/OpenCode_Desktop-2.4.2-7c5ac2)](https://opencode.ai/download)
 
-See the pull requests **created or fixed in this chat**, their CI status, unresolved reviews and a short agent comment.
+See only pull requests **created in this chat**, their CI status, unresolved reviews and a short agent comment.
 
-**English** · [Русский](README.ru.md) &nbsp; | &nbsp; [Install](#install) · [Usage](#using-the-monitor) · [Private adapters](#private-adapters) · [Development](#development)
+**English** · [Русский](README.ru.md) &nbsp; | &nbsp; [Install](#install) · [Usage](#using-the-monitor) · [Process diagrams](docs/processes.md) · [Private adapters](#private-adapters) · [Development](#development)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dark-en.png">
@@ -29,7 +29,7 @@ Tested with **OpenCode Desktop 2.4.2 on macOS**. Install [GitHub CLI](https://cl
 
 ## Using the monitor
 
-Ask the agent to create a PR or push a fix. A compact summary appears above the composer when this chat has at least one tracked PR. Click it for the table, countdown and refresh button. **Click the PR number ↗** to open the PR in your default browser. Hover, focus or tap a clipped title to read it in full. Find **PR Monitor** in the command palette to move the summary to the header or back.
+Ask the agent to create a PR. A compact summary appears above the composer when this chat has at least one tracked PR. Click it for the table, countdown and refresh button. **Click the PR number ↗** to open the PR in your default browser. Hover, focus or tap a clipped title to read it in full. Find **PR Monitor** in the command palette to move the summary to the header or back.
 
 | Indicator | Meaning |
 | --- | --- |
@@ -38,15 +38,15 @@ Ask the agent to create a PR or push a fix. A compact summary appears above the 
 | 🟢 All clear | CI passed and all review threads are resolved. |
 | ⚪ CI running / Unknown | Checks are pending, or the result is incomplete. A warning marks a cached status after a connection error. |
 
-The active chat refreshes every **30 seconds**; other chats refresh every **5 minutes**. Opening a chat shows cached data and requests a fresh status. Shared PRs use one polling job and one comment. Merged and closed PRs disappear from every linked chat and polling stops.
+The active chat refreshes every **30 seconds**; other chats refresh every **5 minutes**. Opening a chat shows cached data and requests a fresh status. Merged and closed PRs disappear from the table and polling stops.
 
 With a [Session Tree](https://github.com/zorox112/opencode-desktop-session-tree) build that supports the `chat-badges.v1` extension, click the PR badge next to *another* chat to inspect it without switching. The monitor also works standalone.
 
 ### What gets linked
 
-- The server observes completed OpenCode tool calls. For GitHub.com it recognizes a direct `gh pr create` with a single PR URL, a successful `github_create_pull_request` MCP receipt, and a `git push` that advances an existing branch. A push must match **one** open PR by repository, branch and new commit. Run each mutation as its own foreground command.
-- A new fork starts empty. If it pushes a fix to a parent's PR, both chats keep the PR. Reading a PR, pasting a link, checking out a branch, a failed command or an ambiguous result adds nothing.
-- Tracking starts after installation. The plugin never discovers PRs from chat history, a repository-wide search or commands run in an unrelated terminal.
+- The server links a PR only after confirmed creation in OpenCode. For GitHub.com use a standalone foreground `gh pr create` command with a single PR URL in its output or the `github_create_pull_request` MCP tool.
+- A new fork starts empty and shows only PRs created in it. A `git push`, a read or a pasted link cannot add a PR. The next poll in the original chat picks up the latest commit's status.
+- The monitor does not import repository-wide lists or watch other terminals. On upgrade it [verifies earlier links](docs/processes.md#restore) missing their creation message ID.
 
 ### Agent comments and data
 
@@ -54,7 +54,7 @@ The review service determines the status. The server calls OpenCode's [stateless
 
 The table shows **Agent is processing** until the result arrives. The model receives the title and status, and where applicable, the first unresolved review excerpt or a bounded failure annotation and matching file patch. Generation creates no chats, messages or tool calls and posts nothing to the PR. If it fails, CI tracking continues.
 
-**Optional task context.** To include the user's request immediately preceding PR creation and the request behind the latest confirmed fix (including in a fork), replace the plugin string in the global `plugins` array with:
+**Optional task context.** To include the user's request immediately preceding PR creation, replace the plugin string in the global `plugins` array with:
 
 ```json
 {
@@ -63,17 +63,17 @@ The table shows **Agent is processing** until the result arrives. The model rece
 }
 ```
 
-Only linked chats are read, and only when generating a comment. Up to 400 characters per request go to the model. The plugin uses the confirmed action's message ID or, for older GitHub links, a matching tool receipt. Missing context is skipped. OpenCode storage holds links, message IDs, the latest status and comment, not copies of prompts, logs or patches. Context is off by default. To override OpenCode's model selection, add `"model": { "providerID": "your-provider", "id": "your-model" }` to `options`.
+When generating a comment, the plugin looks up the creation message by ID and sends up to 400 characters from the preceding user request. Missing context is skipped. OpenCode storage holds links, message IDs, the latest status and comment, not copies of prompts, logs or patches. Context is off by default. To override OpenCode's model selection, add `"model": { "providerID": "your-provider", "id": "your-model" }` to `options`.
 
 ## Private adapters
 
 Use your own CLI, API or MCP tools, including review systems **without Git**. Put a trusted `.ts` or `.mjs` file with a default export in `~/.config/opencode/pr-monitor/adapters/` on the server (`$XDG_CONFIG_HOME/opencode/pr-monitor/adapters/` if set), then run `/reload`. Private files live outside the public package and survive updates.
 
-Start with the [contract](src/adapter.ts) and [example](examples/corp-adapter.ts). The example uses an imaginary `corp` CLI; replace its commands and mapping. The type-only import is erased at runtime. Pick a stable, unique `instance`, and specify the exact `createTool` and `updateTool` names.
+Start with the [contract](src/adapter.ts) and [example](examples/corp-adapter.ts). The example uses an imaginary `corp` CLI; replace its commands and mapping. The type-only import is erased at runtime. Pick a stable, unique `instance`, and set `createTool` to the exact creation tool name or list of names.
 
 | Method | Contract |
 | --- | --- |
-| `receipt(call, signal)` | Inspect the **completed** call. Return `{ outcome: "created" \| "updated", ref: { scope, id } }` only on confirmed writes; return `undefined` for reads and errors. Never repeat the write. |
+| `receipt(call, signal)` | Inspect the **completed** call. Return `{ outcome: "created", ref: { scope, id } }` only on confirmed creation of a new review. Otherwise return `undefined`. Never repeat the command. |
 | `url(ref)` | Optional. Return an absolute HTTP(S) review URL from `scope` and `id`, without network requests. Without a URL the ID is plain text. |
 | `status(ref, signal)` | Read the current `revision`, `state`, `ci`, `hasIssues` and `title`. Return a `runID` for failure diagnostics. Omit `hasIssues` when unknown. `issueSummary` describes one unresolved thread. Optional `branch` helps select a task from a list. |
 | `evidence(ref, run, signal)` | Optional. Return `{ title, log, diff? }` for a failed revision and attempt. Only include data suitable for the selected model. |

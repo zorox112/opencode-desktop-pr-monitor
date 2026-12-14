@@ -7,7 +7,7 @@ import { corp } from "../examples/corp-adapter.ts"
 
 const view = { window: "desktop", active: "parent", language: "ru" }
 const published = (sessionID: string, create = false, exitCode = 0) => ({
-  sessionID, tool: "shell", input: { command: `corp review ${create ? "create" : "publish CR-42"} --json` },
+  sessionID, messageID: `m-${sessionID}`, tool: "shell", input: { command: `corp review ${create ? "create" : "publish CR-42"} --json` },
   result: { output: { exitCode, output: JSON.stringify({
     space: "shop/one", reviewID: "CR-42", outcome: create ? "CREATED" : "REVISION_PUBLISHED",
   }) } },
@@ -50,7 +50,7 @@ function fixture() {
   return { make, saved, prompts, completions, adapter, status, evidence, history, options: ctx.options, reads: () => reads }
 }
 
-test("no Git: fork starts empty, fixing a review shares just that review, restoring keeps its note offline", async t => {
+test("no Git: publishing a fix cannot link a fork or refresh the original; restoration keeps its note offline", async t => {
   const f = fixture()
   let service = f.make()
   t.after(() => service.dispose())
@@ -62,11 +62,12 @@ test("no Git: fork starts empty, fixing a review shares just that review, restor
   await service.observe(published("fork", false, 1))
   await service.observe({ ...published("fork"), input: { command: "corp review show CR-42 --json" } })
   assert.deepEqual(chats().map(c => c.id), ["parent"])
+  const reads = f.reads()
   await service.observe(published("fork"))
-  await service.observe(published("fork"))
+  await service.observe(published("parent"))
   await setImmediate()
-  assert.deepEqual(chats().map(c => c.rows.length), [1, 1])
-  assert.deepEqual(chats()[0].rows, chats()[1].rows)
+  assert.deepEqual(chats().map(c => c.id), ["parent"])
+  assert.equal(f.reads(), reads)
   assert.equal(f.prompts.length, 1)
   assert.deepEqual(f.history, [])
   await service.dispose()
@@ -80,7 +81,7 @@ test("no Git: fork starts empty, fixing a review shares just that review, restor
   assert.equal(f.prompts.length, 1)
   const read = f.adapter.status
   f.adapter.status = async () => { throw Error("offline") }
-  chats("fork")
+  chats("parent")
   await setImmediate()
   assert.ok(chats().every(c => c.rows[0].stale && c.rows[0].note?.phase === "ready"))
   f.adapter.status = read
@@ -90,6 +91,17 @@ test("no Git: fork starts empty, fixing a review shares just that review, restor
   assert.deepEqual(chats(), [])
   assert.deepEqual([...f.saved.keys()], ["language"])
   assert.equal(f.prompts.length, 1)
+})
+
+test("an older private adapter reporting an update cannot add an existing review", async t => {
+  const f = fixture()
+  const service = f.make()
+  t.after(service.dispose)
+  f.adapter.receipt = () => JSON.parse('{"outcome":"updated","ref":{"scope":"shop","id":"CR-42"}}')
+  await service.observe(published("fork"))
+  assert.deepEqual(service.sync(view).chats, [])
+  assert.equal(f.reads(), 0)
+  assert.equal(f.prompts.length, 0)
 })
 
 test("comments follow each transition; delayed results cannot overwrite a newer generation or a merge", async t => {

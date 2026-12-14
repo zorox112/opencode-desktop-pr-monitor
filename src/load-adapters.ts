@@ -9,7 +9,7 @@ function isAdapter(value: unknown): value is ReviewAdapter {
   const a = value as Partial<ReviewAdapter>
   const name = (v: unknown) => typeof v === "string" && v.trim().length > 0
   const tools = (v: unknown) => name(v) || (Array.isArray(v) && v.length > 0 && v.every(name))
-  return name(a.instance) && tools(a.createTool) && (a.updateTool === undefined || tools(a.updateTool)) &&
+  return name(a.instance) && tools(a.createTool) &&
     typeof a.receipt === "function" && typeof a.status === "function" &&
     (a.url === undefined || typeof a.url === "function") &&
     (a.evidence === undefined || typeof a.evidence === "function")

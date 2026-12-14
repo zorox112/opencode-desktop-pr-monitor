@@ -21,7 +21,7 @@ test("overlapping package upgrades replace a shared scheduler once and preserve 
   const folder = join(dir, "opencode/pr-monitor/adapters")
   await mkdir(folder, { recursive: true })
   const status = { revision: "a", state: "open", ci: "passed", hasIssues: false }
-  const link = { sessionID: "one", instance: "private", scope: "shop", id: "42" }
+  const link = { sessionID: "one", instance: "private", scope: "shop", id: "42", createdIn: "m1" }
   const bundle = await build({ entryPoints: ["src/index.ts"], platform: "node", format: "esm", bundle: true, write: false })
   async function version(n: number) {
     const file = join(dir, `release-${n}.mjs`)

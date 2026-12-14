@@ -3,7 +3,7 @@ import { reviewKey, type ReviewLink, type ReviewStatus } from "./adapter.ts"
 const activeInterval = 30_000
 const backgroundInterval = 5 * 60_000
 
-// Один таймер и один запрос на ревью, даже если с ним работали в нескольких чатах.
+// Each review belongs to one chat: the one that created it.
 export function createReviewPolling(
   read: (link: ReviewLink, signal: AbortSignal) => Promise<ReviewStatus>,
   publish: (link: ReviewLink, status?: ReviewStatus) => void,
@@ -16,12 +16,11 @@ export function createReviewPolling(
     stopped: boolean
     timer?: ReturnType<typeof setTimeout>
     pending?: AbortController
-    dirty?: boolean
   }
   const jobs = new Map<string, Job>()
   const sessions = new Map<string, Set<Job>>()
   let active = new Set<string>()
-  const foreground = (job: Job) => Array.from(active).some(id => sessions.get(id)?.has(job))
+  const foreground = (job: Job) => active.has(job.link.sessionID)
 
   function schedule(job: Job) {
     clearTimeout(job.timer)
@@ -32,18 +31,14 @@ export function createReviewPolling(
 
   function finish(job: Job, status?: ReviewStatus) {
     job.pending = undefined
-    if (job.dirty) {
-      job.dirty = false
-      return void check(job)
-    }
     job.checked = Date.now()
     job.stopped = status?.state === "merged" || status?.state === "closed"
     if (job.stopped) {
       jobs.delete(reviewKey(job.link))
-      for (const [id, links] of sessions) {
-        links.delete(job)
-        if (!links.size) sessions.delete(id)
-      }
+      const { sessionID } = job.link
+      const links = sessions.get(sessionID)!
+      links.delete(job)
+      if (!links.size) sessions.delete(sessionID)
     } else schedule(job)
     publish(job.link, status)
     changed?.()
@@ -65,29 +60,26 @@ export function createReviewPolling(
     if (!controller.signal.aborted) finish(job, status)
   }
 
-  function track(link: ReviewLink, mutation = false) {
+  function track(link: ReviewLink) {
     const key = reviewKey(link)
-    let job = jobs.get(key)
+    if (jobs.has(key)) return false
+    const job: Job = { link, checked: 0, next: 0, stopped: false }
+    jobs.set(key, job)
     const links = sessions.get(link.sessionID) ?? new Set<Job>()
-    const activate = !job || (active.has(link.sessionID) && !foreground(job))
-    if (!job) {
-      job = { link, checked: 0, next: 0, stopped: false }
-      jobs.set(key, job)
-    }
     links.add(job)
     sessions.set(link.sessionID, links)
-    if (mutation && job.pending) job.dirty = true
-    else if (activate || mutation) void check(job)
+    void check(job)
+    return true
   }
 
   function focus(ids: Iterable<string>) {
     const next = new Set(ids)
     if (next.size === active.size && [...next].every(id => active.has(id))) return
-    const before = new Set([...jobs.values()].filter(foreground))
+    const before = active
     active = next
     for (const job of jobs.values()) {
-      if (before.has(job) && !foreground(job)) schedule(job)
-      if (!before.has(job) && foreground(job)) void check(job)
+      if (before.has(job.link.sessionID) && !foreground(job)) schedule(job)
+      if (!before.has(job.link.sessionID) && foreground(job)) void check(job)
     }
     changed?.()
   }

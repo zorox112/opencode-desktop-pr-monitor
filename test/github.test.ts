@@ -12,12 +12,8 @@ const call = (command: string, output: string, exitCode = 0) => ({
 const ref = { sessionID: "original", instance: "github.com", scope: "acme/pay", id: "42" }
 const output = `To github.com:acme/pay.git\n   cc4e77e..5f19029  HEAD -> feature/retry\n`
 const head = "5f19029".padEnd(40, "a")
-const pr = (sha: string) => ({
-  state: "open", number: 42, head: { ref: "feature/retry", repo: {full_name: "Acme/Pay"}, sha },
-  base: {repo:{full_name:"acme/pay"}},
-})
 
-test("only successful direct mutations can attach a PR", async () => {
+test("only direct creation can attach a PR; a successful push never queries GitHub", async () => {
   let queries = 0
   const adapter = githubAdapter(async () => { queries++; return [] })
   assert.equal(adapter.url?.(ref), url)
@@ -27,13 +23,9 @@ test("only successful direct mutations can attach a PR", async () => {
     assert.equal(await receipt(cmd), undefined)
   }
   assert.equal(await receipt("gh pr create", url, 1), undefined)
-  assert.equal(await receipt("git push", output, 2), undefined)
-  assert.equal(await receipt("git push --dry-run", output), undefined)
-  assert.equal(await receipt('git -C "some folder" push "--dry-run"', output), undefined)
-  assert.equal(await receipt("git push -fn", output), undefined)
-  assert.equal(await receipt("git push 'x'; echo fake", output), undefined)
-  assert.equal(await receipt("git push", "Everything up-to-date"), undefined)
-  assert.equal(await receipt("git push", output + output), undefined)
+  assert.equal(await receipt("gh pr create", url + "\n" + url), undefined)
+  assert.equal(await receipt("git push origin HEAD", output), undefined)
+  assert.equal(await receipt('git -C "some folder" push -u origin HEAD', output + url), undefined)
   assert.equal(await confirmedLink(adapter, { ...call("gh pr create", url), input: {command:"gh pr create", background:true} }, signal), undefined)
   assert.equal(queries, 0)
 })
@@ -60,18 +52,6 @@ test("GitHub MCP: accept only the create tool and matching structured receipt", 
   assert.deepEqual(await fork("Alice"), ref)
   assert.equal(await fork("bob"), undefined)
   assert.equal(await confirmedLink(adapter, { ...event, result: { content: `Review ${url}` } }, signal), undefined)
-})
-
-test("a push waits for the indexed head and rejects ambiguous or mismatched PRs", async () => {
-  const push = call('git -C "/tmp/pay app" push -u origin HEAD', output)
-  const answers = [[], [], [pr("c".repeat(40))], [pr(head)], [pr(head), pr(head)], [{...pr(head), state:"closed"}]]
-  const adapter = githubAdapter(async ([path]) => {
-    assert.match(path, /^repos\/acme\/pay\/commits\/5f19029\/pulls/)
-    return answers.shift()
-  })
-  assert.deepEqual(await confirmedLink(adapter, push, signal), ref)
-  assert.equal(await confirmedLink(adapter, push, signal), undefined)
-  assert.equal(await confirmedLink(adapter, push, signal), undefined)
 })
 
 test("only the failed check is used for annotations", async () => {
