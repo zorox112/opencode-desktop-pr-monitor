@@ -12,6 +12,7 @@
 .prm [data-tone], .prm[data-tone] { --tone: var(--prm-mid); color: var(--tone); }
 .prm [data-tone="bad"], .prm[data-tone="bad"] { --tone: var(--v2-state-fg-danger, light-dark(#c43239, #ff8785)); }
 .prm [data-tone="issues"], .prm[data-tone="issues"] { --tone: light-dark(#9e5e00, #ebbc69); }
+.prm [data-tone="review"], .prm[data-tone="review"] { --tone: light-dark(#205fbd, #8cbcff); }
 .prm [data-tone="ok"], .prm[data-tone="ok"] { --tone: var(--v2-state-fg-success, light-dark(#177349, #63d89c)); }
 .prm-header, .prm-metrics, .prm-metrics > span, .prm-top, .prm-state, .prm-ref, .prm-top button {
   display: flex;
@@ -125,6 +126,7 @@ button[data-slot="session-plugin-pill"]:has(> .prm-pill) > :not(.prm-pill) { dis
 }
 .prm-dialog th:first-child { width: 96px; }
 .prm-dialog th:last-child { width: 113px; }
+.prm-dialog table:has([data-state="review"]) th:last-child { width: 148px; }
 .prm-dialog td { padding: 9px 0; vertical-align: top; }
 .prm-dialog :is(th,td):first-child { padding-inline: 10px 5px; }
 .prm-dialog td:nth-child(2) { padding-inline-end: 18px; }

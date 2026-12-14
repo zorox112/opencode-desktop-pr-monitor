@@ -36,9 +36,9 @@ case "$*" in
   *) exit 99;;
 esac
 `, { mode: 0o755 })
-function status(ci, hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2", reviewID = "CR-91") {
+function status(ci, hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2", reviewID = "CR-91", approved = false) {
   writeFileSync(`${home}/${reviewID}`, JSON.stringify({
-    space: "shop", reviewID, title: "Pay", revision, runID, state, ci, hasIssues,
+    space: "shop", reviewID, title: "Pay", revision, runID, state, ci, hasIssues, approved,
     issueSummary: "Use a receipt",
   }))
 }
@@ -161,11 +161,16 @@ try {
   await expect(1, "issues", parent.id)
   assert.match(JSON.stringify(comments.at(-1).messages), /Use a receipt/)
   status("SUCCESS")
+  await expect(1, "review", parent.id)
+  await client.location.reload({})
+  await expect(1, "review")
+  assert.equal(comments.length, 4)
+  status("SUCCESS", false, "OPEN", "R1", "1.2", "CR-91", true)
   await expect(1, "ok", parent.id)
   await expect(1, "ok", parent.id)
   await client.location.reload({})
   await expect(1, "ok")
-  assert.equal(comments.length, 4)
+  assert.equal(comments.length, 5)
   for (const call of comments) {
     assert.equal(call.tools?.length ?? 0, 0)
     assert.doesNotMatch(JSON.stringify(call.messages), /Private conversation marker/)
@@ -177,7 +182,7 @@ try {
   assert.deepEqual(await context(parent.id), original)
   assert.deepEqual(await context(fork.id), forked)
   assert.equal((await client.session.list({})).data.length, 2)
-  console.log("PASS OpenCode: external JS adapter, live edit, creation only, isolated fork, original task, 4 status-only generations, merge and clean histories")
+  console.log("PASS OpenCode: external JS adapter, live edit, isolated fork, original task, waiting for review → approved, 5 status-only generations, merge and clean histories")
 
   // Create reviews while the adapter is absent. Fork twice and archive a
   // different parent so inherited creations cannot be filtered by dedup alone.
@@ -213,7 +218,7 @@ try {
   assert.deepEqual(await scan(), { ...first, added: 0, existing: 3 })
   const deadline = Date.now() + 7000
   while (Date.now() < deadline && (await sync()).chats.some(c => c.rows[0].note.phase !== "ready")) await delay(50)
-  assert.equal(comments.length, 7)
+  assert.equal(comments.length, 8)
   for (const id of ["CR-92", "CR-93", "CR-95"]) {
     assert.equal(comments.filter(c => JSON.stringify(c.messages).includes(`Original task for ${id}`)).length, 1)
   }
@@ -227,7 +232,7 @@ try {
     }
   }
   assert.deepEqual(await rows(), expected)
-  assert.equal(comments.length, 7)
+  assert.equal(comments.length, 8)
   console.log("PASS /pr-init: private adapter, nested forks, archived parent, repeat scan, cached comments and unchanged histories")
 } finally {
   clearTimeout(timeout)

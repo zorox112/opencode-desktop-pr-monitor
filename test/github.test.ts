@@ -97,3 +97,36 @@ test("one outcome, current commit only; unresolved review threads can be on a la
   pull.state = "MERGED"
   assert.equal(state(),null)
 })
+
+test("passing CI waits for a current approval unless there are unresolved threads", async () => {
+  const checks = { state: "SUCCESS", contexts: { nodes: [{ id: "ci", state: "SUCCESS" }] } }
+  const reviews = { nodes: [] as { state: string }[], pageInfo: { hasNextPage: false, endCursor: "more" } }
+  const pull = {
+    state: "OPEN", number: 42, title: "Pay", headRefOid: head,
+    commits: { nodes: [{ commit: { oid: head, statusCheckRollup: checks } }] },
+    latestOpinionatedReviews: reviews,
+    reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: "" } },
+  }
+  const state = () => reviewState(interpret(pull))
+  assert.equal(state(), "review")
+  reviews.nodes.push({ state: "DISMISSED" }, { state: "COMMENTED" }, { state: "CHANGES_REQUESTED" })
+  assert.equal(state(), "review")
+  assert.equal(reviewState({ ...interpret(pull), hasIssues: true }), "issues")
+  checks.state = "PENDING"
+  assert.equal(state(), "running")
+  checks.state = "FAILURE"
+  assert.equal(state(), "bad")
+  checks.state = "SUCCESS"
+  reviews.nodes.push({ state: "APPROVED" })
+  assert.equal(state(), "ok")
+  assert.equal(reviewState({ ...interpret(pull), hasIssues: true }), "issues")
+  reviews.nodes.pop()
+  reviews.pageInfo.hasNextPage = true
+  const adapter = githubAdapter(async args => {
+    const later = { nodes: [{ state: "APPROVED" }], pageInfo: { hasNextPage: false, endCursor: null } }
+    return { data: { repository: { pullRequest: {
+      ...pull, latestOpinionatedReviews: args.includes("reviewCursor=more") ? later : reviews,
+    } } } }
+  })
+  assert.equal(reviewState(await adapter.status(ref, signal)), "ok")
+})

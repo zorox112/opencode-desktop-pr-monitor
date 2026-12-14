@@ -34,6 +34,8 @@ export default {
       state: map(r.state, { OPEN: "open", LANDED: "merged", ABANDONED: "closed" }),
       ci: map(r.ci, { QUEUED: "pending", RUNNING: "pending", SUCCESS: "passed", FAILURE: "failed" }),
       hasIssues: typeof r.hasIssues === "boolean" ? r.hasIssues : undefined,
+      // Есть хотя бы один действующий апрув. Если СКВ не даёт этих данных, поле можно убрать.
+      approved: typeof r.approved === "boolean" ? r.approved : undefined,
       issueSummary: text(r.issueSummary) ? r.issueSummary : undefined,
       title: text(r.title) ? r.title : undefined,
     }

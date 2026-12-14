@@ -15,10 +15,14 @@ async function api(args: string[], signal: AbortSignal): Promise<unknown> {
 type Api = typeof api
 const sha = /^[a-f\d]{40}$/
 
-const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String){
+const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String,$reviewCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       number state title headRefOid headRefName
+      latestOpinionatedReviews(first:100,after:$reviewCursor){
+        pageInfo{hasNextPage endCursor}
+        nodes{state}
+      }
       reviewThreads(first:100,after:$cursor){
         pageInfo{hasNextPage endCursor}
         nodes{isResolved comments(first:1){nodes{bodyText}}}
@@ -38,6 +42,10 @@ type Check = {
 }
 type Pull = {
   number: number; state: string; title: string; headRefOid: string; headRefName?: string
+  latestOpinionatedReviews?: {
+    nodes: { state: string }[]
+    pageInfo: { hasNextPage: boolean; endCursor: string | null }
+  }
   reviewThreads?: {
     nodes: { isResolved: boolean; comments: { nodes: { bodyText: string }[] } }[]
     pageInfo: { hasNextPage: boolean; endCursor: string }
@@ -49,6 +57,11 @@ export function interpret(pull: Pull): ReviewStatus {
   const state = pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : pull.state === "OPEN" ? "open" : "unknown"
   const status: ReviewStatus = { state, title: pull.title, revision: pull.headRefOid, branch: pull.headRefName, ci: "unknown" }
   if (state !== "open") return status
+  // reviewDecision can be null when branch rules do not require approval.
+  // Count each reviewer's latest verdict, not a superseded or dismissed approval.
+  const reviews = pull.latestOpinionatedReviews
+  if (reviews?.nodes.some(r => r.state === "APPROVED")) status.approved = true
+  else if (reviews?.pageInfo.hasNextPage === false) status.approved = false
   const thread = pull.reviewThreads?.nodes.find(t => t.isResolved === false)
   if (thread) {
     status.hasIssues = true
@@ -81,17 +94,27 @@ export function githubAdapter(request: Api = api): ReviewAdapter {
       if (!repo.test(scope) || !prNumber.test(id)) throw Error("Invalid GitHub target")
       const [owner, name] = scope.split("/")
       let cursor = ""
+      let reviewCursor = ""
       let head: string | undefined
       for (;;) {
         const page = await request(["graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`,
-          "-F", `number=${id}`, ...(cursor ? ["-f", `cursor=${cursor}`] : [])], signal) as {data?: {repository?: {pullRequest?: Pull}}}
+          "-F", `number=${id}`, ...(cursor ? ["-f", `cursor=${cursor}`] : []),
+          ...(reviewCursor ? ["-f", `reviewCursor=${reviewCursor}`] : [])], signal) as {data?: {repository?: {pullRequest?: Pull}}}
         const pull = page.data?.repository?.pullRequest
         if (!pull || String(pull.number) !== id || !sha.test(pull.headRefOid) || (head && head !== pull.headRefOid)) throw Error("Inconsistent GitHub response")
         const result = interpret(pull)
-        const info = pull.reviewThreads?.pageInfo
-        if (result.state !== "open" || result.hasIssues || !info?.hasNextPage || !info.endCursor || cursor === info.endCursor) return result
+        if (result.state !== "open" || result.hasIssues) return result
         head = pull.headRefOid
-        cursor = info.endCursor
+        const info = pull.reviewThreads?.pageInfo
+        if (info?.hasNextPage) {
+          if (!info.endCursor || cursor === info.endCursor) return result
+          cursor = info.endCursor
+          continue
+        }
+        if (result.ci !== "passed" || result.approved !== undefined) return result
+        const next = pull.latestOpinionatedReviews?.pageInfo.endCursor
+        if (!next || next === reviewCursor) throw Error("Incomplete GitHub reviews")
+        reviewCursor = next
       }
     },
     async evidence(ref, run, signal) {

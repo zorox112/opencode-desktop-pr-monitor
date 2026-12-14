@@ -16,15 +16,16 @@ const listeners = new Set()
 const change = () => listeners.forEach(fn => fn({}))
 const titles = [
   "Refresh expired QR codes without starting a second payment when returning to the checkout screen from the banking app",
-  "Support VoiceOver at checkout", "Keep the original payment ID on redirect", "Retry a failed request", "Update the SDK",
+  "Support VoiceOver at checkout", "Save the receipt as PDF", "Keep the original payment ID on redirect", "Retry a failed request", "Update the SDK",
 ]
-const states = ["bad", "issues", "ok", "running", "unknown"]
+const states = ["bad", "issues", "review", "ok", "running", "unknown"]
 const rows = states.map((state, i) => ({
   key: `${i}`, scope: "example/payments", instance: "github.com", number: `#${148 - i}`,
   url: `https://github.com/example/payments/pull/${148 - i}`,
   title: titles[i], state, stale: false,
-  note: i === 3 ? { phase: "processing" } : { phase: "ready", text: [
-    "Проверь таймаут после обновления QR-кода.", "Осталось замечание к озвучиванию суммы.", "Проверки прошли, открытых замечаний нет.",
+  note: state === "running" ? { phase: "processing" } : { phase: "ready", text: [
+    "Проверь таймаут после обновления QR-кода.", "Осталось замечание к озвучиванию суммы.",
+    "CI прошёл, осталось получить одобрение.", "Проверки прошли, PR одобрен.",
     "", "Данных о проверках пока нет.",
   ][i] },
 }))

@@ -194,6 +194,42 @@ test("same visible status: no repeated history, logs or model on push, rerun, re
   assert.equal(f.prompts.length, 3)
 })
 
+test("approval changes trigger one comment per visible transition and survive a reload", async t => {
+  const f = fixture()
+  Object.assign(f.status, { ci: "passed", hasIssues: false, approved: false })
+  let service = f.make()
+  t.after(() => service.dispose())
+  const row = () => service.sync(view).chats[0].rows[0]
+  async function change(delta: Partial<ReviewStatus>) {
+    Object.assign(f.status, delta)
+    service.sync({ ...view, refresh: "parent" })
+    await setImmediate()
+  }
+  await service.observe(published("parent", true))
+  await setImmediate()
+  assert.equal(row().state, "review")
+  assert.match(f.prompts[0], /"approved":false/)
+  f.completions.shift()!("Waiting for approval.")
+  await setImmediate()
+  await service.dispose()
+  service = f.make()
+  await service.restore()
+  assert.equal(row().state, "review")
+  await setImmediate()
+  await change({ revision: "b" })
+  assert.deepEqual(row().note, { phase: "ready", text: "Waiting for approval." })
+  assert.equal(f.prompts.length, 1)
+  await change({ approved: true })
+  assert.equal(row().state, "ok")
+  assert.match(f.prompts[1], /"approved":true/)
+  await change({ approved: false })
+  assert.equal(row().state, "review")
+  await change({ hasIssues: true })
+  await change({ approved: true })
+  assert.equal(row().state, "issues")
+  assert.equal(f.prompts.length, 4)
+})
+
 test("different providers never share an id; two adapters claiming one action are ambiguous", async t => {
   const f = fixture()
   const service = f.make({ ...f.adapter, instance: "different.example" })

@@ -1,6 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 
-export const priorities = ["bad", "issues", "running", "unknown", "ok"] as const
+export const priorities = ["bad", "issues", "review", "running", "unknown", "ok"] as const
 export type State = typeof priorities[number]
 export type Note =
   | { phase: "processing" | "unavailable" }
