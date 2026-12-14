@@ -177,6 +177,29 @@ try {
   await page.evaluate(() => fixture.select("empty"))
   await dialog.waitFor({ state: "hidden" })
   assert.equal(await page.locator(".prm-header").count(), 0)
+  assert.deepEqual(await page.evaluate(() => fixture.imports), [])
+  assert.deepEqual(await page.evaluate(() => {
+    const init = fixture.commands.init
+    const title = init().title
+    const slash = init().slash.name
+    const pending = init().run()
+    const busy = !init().enabled && fixture.toasts[0].variant === "loading"
+    init().run()
+    return pending.then(() => [title, slash, busy, init().enabled, fixture.imports, fixture.toasts.map(t => t.variant)])
+  }), ["PR Monitor: find PRs in unarchived chats", "pr-init", true, true, ["empty"], ["success"]])
+  assert.match(await page.evaluate(() => fixture.toasts[0].description), /Chats checked: 3 · PRs added: 1/)
+  await page.locator(".prm-header").click()
+  assert.match(await dialog.innerText(), /#28/)
+  await page.keyboard.press("Escape")
+  await page.evaluate(() => fixture.setLocale("ru"))
+  assert.match(await page.evaluate(() => fixture.commands.init().title), /найти PR в неархивных чатах/)
+  await page.evaluate(() => {
+    const pending = fixture.commands.init().run()
+    fixture.toasts.at(-1).actions[0].run()
+    return pending
+  })
+  assert.match(await page.evaluate(() => fixture.toasts.at(-1).title), /поиск остановлен/)
+  assert.deepEqual(await page.evaluate(() => fixture.imports), ["empty"])
   await page.evaluate(() => { fixture.move(); fixture.select("main") })
   await pill.click()
   await page.evaluate(() => { fixture.chats.splice(0); fixture.change() })
@@ -184,7 +207,7 @@ try {
   await page.evaluate(() => fixture.stop())
   assert.equal(await page.locator(".prm").count(), 0)
   assert.deepEqual(errors, [])
-  console.log(`PASS compiled GUI${tree ? " + Session Tree" : ""}: external links, layout, input, scroll, long titles, touch, keyboard, refresh, locale, placement, merge and unload`)
+  console.log(`PASS compiled GUI${tree ? " + Session Tree" : ""}: PR search, cancellation, external links, layout, input, scroll, long titles, touch, keyboard, refresh, locale, placement, merge and unload`)
 } finally {
   await browser.close()
 }

@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import type { HistoryBatch } from "./history.ts"
 import { loadAdapters } from "./load-adapters.ts"
 import { createMonitor } from "./monitor.ts"
 import { monitor, type Sync } from "./rpc.ts"
@@ -72,7 +73,11 @@ export default {
     }
     try {
       await server.ready
-      const registration = await ctx.rpc.register(monitor, { sync: async input => (await server.ready).sync(input as Sync) })
+      const registration = await ctx.rpc.register(monitor, {
+        sync: async input => (await server.ready).sync(input as Sync),
+        historyTools: async () => (await server.ready).historyTools(),
+        importHistory: async (input, call) => (await server.ready).importHistory(input as HistoryBatch, call.signal),
+      })
       host.emit = () => registration.events.emit("changed", {})
       await ctx.tool.hook("execute.after", async event => {
         if (event.status === "completed") await (await server.ready).observe(event)

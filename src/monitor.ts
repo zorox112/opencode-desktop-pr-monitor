@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { confirmedLink, object, reviewKey, text, validLink, validStatus, type ReviewAdapter, type ReviewLink, type ReviewStatus, type ToolResult } from "./adapter.ts"
 import { generateComment, reviewState } from "./comment.ts"
+import { belongsToChat, type HistoryBatch, type ImportCounts } from "./history.ts"
 import { creationMessages } from "./legacy.ts"
 import { createReviewPolling } from "./polling.ts"
 import { taskContext } from "./task-context.ts"
@@ -56,7 +57,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     return persist(key, () => ctx.storage.set(`status/v1/${key}`, value))
   }
 
-  function updateComment(link: ReviewLink, status: ReviewStatus) {
+  function updateComment(link: ReviewLink, status: ReviewStatus, historicalTask?: string) {
     const key = reviewKey(link)
     generating.get(key)?.abort()
     const request = new AbortController()
@@ -67,6 +68,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     const task = bounded(request.signal, 105_000, generation => {
       const context = ctx.options.taskContext === true
         ? bounded(generation, 4_000, signal => taskContext(ctx.session, link, status, signal))
+          .then(task => task ?? historicalTask, () => historicalTask)
         : undefined
       return generateComment(ctx, model, language, link, status, generation, context,
         evidence && (run => bounded(generation, 15_000, request => evidence(link, run, request))))
@@ -80,12 +82,14 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     })
   }
 
-  const polling = createReviewPolling(async (link, request) => {
+  async function readStatus(link: ReviewLink, request: AbortSignal) {
     const adapter = adapters.get(link.instance)!
     const result = await bounded(request, 25_000, signal => adapter.status(link, signal))
     if (!validStatus(result)) throw Error("Invalid adapter response")
     return result
-  }, (link, status) => {
+  }
+
+  function publish(link: ReviewLink, status?: ReviewStatus, historicalTask?: string) {
     const key = reviewKey(link)
     if (!status) {
       stale.add(key)
@@ -113,12 +117,13 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     // Only the displayed state triggers research, even across a reload or a failed generation.
     const previous = statuses.get(key)
     statuses.set(key, snapshot)
-    if (!previous || reviewState(previous) !== state) updateComment(link, status)
+    if (!previous || reviewState(previous) !== state) updateComment(link, status, historicalTask)
     if (JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key)
-  }, notify)
+  }
+  const polling = createReviewPolling(readStatus, publish, notify)
 
-  function attach(link: ReviewLink) {
-    if (!polling.track(link)) return false
+  function attach(link: ReviewLink, checked = false) {
+    if (!polling.track(link, checked)) return false
     const links = chats.get(link.sessionID) ?? new Map<string, ReviewLink>()
     const key = reviewKey(link)
     links.set(key, link)
@@ -187,21 +192,84 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     }
   }
 
-  async function observe(event: ToolResult & { sessionID: string; messageID?: string }) {
+  async function identify(event: ToolResult & { sessionID: string; messageID?: string }, parent: AbortSignal,
+    counts?: ImportCounts) {
+    let unavailable = false
     const results = await Promise.all([...adapters.values()].map(async adapter => {
       try {
-        return await bounded(signal, 15_000, request => confirmedLink(adapter, event, request))
+        return await bounded(parent, 15_000, request => confirmedLink(adapter, event, request))
       } catch {
-        if (!signal.aborted) console.warn("PR Monitor: receipt unavailable from", adapter.instance)
+        unavailable = true
+        if (!parent.aborted) console.warn("PR Monitor: receipt unavailable from", adapter.instance)
       }
     }))
     const matches = results.filter(link => link !== undefined)
-    if (signal.aborted || matches.length !== 1) return
-    const [link] = matches
-    if (!attach(link)) return
+    if (!parent.aborted && matches.length === 1) return matches[0]
+    if (unavailable && counts) counts.failed++
+  }
+
+  async function remember(link: ReviewLink, initial?: ReviewStatus, historicalTask?: string) {
+    if (signal.aborted || !attach(link, !!initial)) return false
     const task = persist(reviewKey(link), () => ctx.storage.set(storageKey(link), link))
+    if (initial) publish(link, initial, historicalTask)
     notify()
     await task
+    return true
+  }
+
+  async function observe(event: ToolResult & { sessionID: string; messageID?: string }) {
+    const link = await identify(event, signal)
+    if (link) await remember(link)
+  }
+
+  // The window can prefilter GitHub receipts locally. Private adapters execute
+  // only here on the server, including when inspecting stored tool results.
+  const tools = new Set([...adapters.values()].filter(a => a.instance !== "github.com").flatMap(a => a.createTool))
+  const historyTools = () => ({ tools: [...tools], taskContext: ctx.options.taskContext === true })
+  const importing = new Map<string, Promise<ReviewStatus>>()
+
+  async function importHistory({ sessionID, calls }: HistoryBatch, request: AbortSignal): Promise<ImportCounts> {
+    const counts = { added: 0, existing: 0, closed: 0, failed: 0 }
+    const scan = AbortSignal.any([signal, request])
+    // The user can archive a chat between listing it and processing this page.
+    const activeChat = async () => {
+      const chat = await ctx.session.get({ sessionID }, { signal: scan })
+      if (chat.time.archived === undefined && !chat.parentID) return chat
+    }
+    const chat = await activeChat()
+    if (!chat) return counts
+    for (const { task, ...call } of calls) {
+      scan.throwIfAborted()
+      if (!belongsToChat(chat, call.created) || !text(call.messageID)) continue
+      const link = await identify({ ...call, sessionID }, scan, counts)
+      if (!link) continue
+      const key = reviewKey(link)
+      if (polling.has(key)) { counts.existing++; continue }
+      try {
+        // Check before attaching: even briefly displaying a merged PR would
+        // start a poller and could trigger a comment. Share checks across windows.
+        let pending = importing.get(key)
+        if (!pending) {
+          pending = readStatus(link, signal).finally(() => importing.delete(key))
+          importing.set(key, pending)
+        }
+        const status = await pending
+        scan.throwIfAborted()
+        if (status.state === "merged" || status.state === "closed") counts.closed++
+        else if (status.state !== "open") counts.failed++
+        else {
+          // A slow provider check may have outlived the chat or the scan.
+          if (!await activeChat()) break
+          scan.throwIfAborted()
+          if (await remember(link, status, task)) counts.added++
+          else counts.existing++
+        }
+      } catch {
+        scan.throwIfAborted()
+        counts.failed++
+      }
+    }
+    return counts
   }
 
   function focus() {
@@ -244,5 +312,5 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     polling.dispose()
     await Promise.all(writes.values())
   }
-  return { restore, observe, sync, dispose }
+  return { restore, observe, historyTools, importHistory, sync, dispose }
 }

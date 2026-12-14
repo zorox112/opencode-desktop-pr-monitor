@@ -9,6 +9,7 @@ import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { monitor } from "../src/rpc.ts"
+import { scanHistory } from "../src/scan.ts"
 
 const binary = process.env.OPENCODE_BIN ?? "/Applications/OpenCode.app/Contents/Resources/opencode-cli"
 const plugin = resolve(process.env.PLUGIN_DIR ?? ".")
@@ -22,21 +23,22 @@ mkdirSync(`${home}/bin`)
 mkdirSync(`${home}/My Tools`)
 writeFileSync(`${home}/${adapter}`, source)
 writeFileSync(`${folder}/bad.mjs`, "export default {}")
+writeFileSync(`${home}/created`, "CR-91")
 writeFileSync(`${home}/bin/corp`, `#!/bin/sh
 case "$*" in
-  'review create --json') echo '{"space":"shop","reviewID":"CR-91","outcome":"CREATED"}';;
+  'review create --json') printf '{"space":"shop","reviewID":"%s","outcome":"CREATED"}\\n' "$(cat "$HOME/created")";;
   'review show CR-91 --json') echo '{"space":"shop","reviewID":"CR-91","outcome":"CREATED"}';;
   'review publish CR-90 --json') echo '{"space":"shop","reviewID":"CR-90","outcome":"REVISION_PUBLISHED"}'; exit 2;;
   'review publish CR-91 --json') echo '{"space":"shop","reviewID":"CR-91","outcome":"REVISION_PUBLISHED"}';;
-  'review status --space=shop --id=CR-91 --json') cat "$HOME/review";;
+  'review status --space=shop --id=CR-'*' --json') cat "$HOME/\${4#--id=}";;
   'review failure --space=shop --id=CR-91 --revision=R1 --run=1.2 --json')
     echo '{"space":"shop","reviewID":"CR-91","revision":"R1","runID":"1.2","log":"Checkout timeout"}';;
   *) exit 99;;
 esac
 `, { mode: 0o755 })
-function status(ci, hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2") {
-  writeFileSync(`${home}/review`, JSON.stringify({
-    space: "shop", reviewID: "CR-91", title: "Pay", revision, runID, state, ci, hasIssues,
+function status(ci, hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2", reviewID = "CR-91") {
+  writeFileSync(`${home}/${reviewID}`, JSON.stringify({
+    space: "shop", reviewID, title: "Pay", revision, runID, state, ci, hasIssues,
     issueSummary: "Use a receipt",
   }))
 }
@@ -176,6 +178,57 @@ try {
   assert.deepEqual(await context(fork.id), forked)
   assert.equal((await client.session.list({})).data.length, 2)
   console.log("PASS OpenCode: external JS adapter, live edit, creation only, isolated fork, original task, 4 status-only generations, merge and clean histories")
+
+  // Create reviews while the adapter is absent. Fork twice and archive a
+  // different parent so inherited creations cannot be filtered by dedup alone.
+  async function loadAdapter(code, tools) {
+    writeFileSync(`${home}/${adapter}`, code)
+    await client.location.reload({})
+    await expect(0)
+    assert.deepEqual((await rpc.historyTools({})).tools, tools)
+  }
+  await loadAdapter("export default {}", [])
+  async function create(chat, id) {
+    writeFileSync(`${home}/created`, id)
+    status("SUCCESS", false, "OPEN", "R1", "1.2", id)
+    await run(chat.id, "corp review create --json", `Original task for ${id}`)
+  }
+  await create(fork, "CR-92")
+  const nested = await client.session.fork({ sessionID: fork.id })
+  await create(nested, "CR-93")
+  const archived = await client.session.fork({ sessionID: nested.id })
+  await create(archived, "CR-94")
+  const leaf = await client.session.fork({ sessionID: archived.id })
+  await create(leaf, "CR-95")
+  await client.session.update({ sessionID: archived.id, archived: true })
+  await loadAdapter(source, ["shell"])
+  const histories = () => Promise.all([parent, fork, nested, archived, leaf].map(chat => context(chat.id)))
+  const before = await histories()
+  const scan = () => scanHistory([client], AbortSignal.timeout(10_000))
+  const first = await scan()
+  assert.deepEqual(first, { chats: 4, added: 3, existing: 0, closed: 1, failed: 0 })
+  const rows = async () => Object.fromEntries((await sync()).chats.map(c => [c.id, c.rows.map(r => r.number)]))
+  const expected = { [fork.id]: ["CR-92"], [nested.id]: ["CR-93"], [leaf.id]: ["CR-95"] }
+  assert.deepEqual(await rows(), expected)
+  assert.deepEqual(await scan(), { ...first, added: 0, existing: 3 })
+  const deadline = Date.now() + 7000
+  while (Date.now() < deadline && (await sync()).chats.some(c => c.rows[0].note.phase !== "ready")) await delay(50)
+  assert.equal(comments.length, 7)
+  for (const id of ["CR-92", "CR-93", "CR-95"]) {
+    assert.equal(comments.filter(c => JSON.stringify(c.messages).includes(`Original task for ${id}`)).length, 1)
+  }
+  assert.deepEqual(await histories(), before)
+  await client.location.reload({})
+  const reload = Date.now() + 7000
+  for (;;) {
+    try { await sync(); break } catch (e) {
+      if (e.type !== "rpc.unavailable" || Date.now() >= reload) throw e
+      await delay(50)
+    }
+  }
+  assert.deepEqual(await rows(), expected)
+  assert.equal(comments.length, 7)
+  console.log("PASS /pr-init: private adapter, nested forks, archived parent, repeat scan, cached comments and unchanged histories")
 } finally {
   clearTimeout(timeout)
   if (child.exitCode === null && child.signalCode === null) {

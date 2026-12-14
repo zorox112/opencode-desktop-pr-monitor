@@ -34,6 +34,15 @@ const chats = [
     title: "Handle a cancelled payment" }], refreshing: false, next: Date.now() + 300_000 },
 ]
 const rpc = {
+  async historyTools() { return { tools: [], taskContext: false } },
+  async importHistory({ sessionID, calls }) {
+    fixture.imports.push(sessionID)
+    if (sessionID !== "empty" || calls.length !== 1) throw Error("Unexpected receipt")
+    chats.push({ id: sessionID, rows: [{ ...rows[0], number: "#28", url: "https://github.com/example/payments/pull/28" }],
+      refreshing: false, next: Date.now() + 30_000 })
+    change()
+    return { added: 1, existing: 0, closed: 0, failed: 0 }
+  },
   async sync(input) {
     calls.push(input)
     if (input.refresh) chats.find(c => c.id === input.refresh).refreshing = true
@@ -49,18 +58,36 @@ const sessions = ["main", "fork", "empty"].map((id, i) => ({
 const empty = { list: () => [], sessions: () => [] }
 const server = {
   id: "local", connected: true, builtin: true,
-  client: { rpc: () => rpc, project: { list: async () => [project] }, session: { list: async () => ({ data: sessions, cursor: {} }) } },
+  client: {
+    rpc: () => rpc, project: { list: async () => [project] }, session: { list: async () => ({ data: sessions, cursor: {} }) },
+    message: { list: async ({ sessionID }) => ({
+      data: sessionID === "main" ? [] : [{
+        id: "msg", type: "assistant", time: { created: sessionID === "fork" ? 0 : 2 },
+        content: [{ type: "tool", name: "shell", state: {
+          status: "completed", input: { command: "gh pr create" }, metadata: { exit: 0 },
+          content: [{ type: "text", text: "https://github.com/example/payments/pull/28" }],
+        } }],
+      }], cursor: {},
+    }) },
+  },
   data: { on: () => () => {}, project: { list: () => [project] },
     session: { permission: empty, form: empty, pending: empty, active: () => [], family: () => [], status: id => id === "main" ? "running" : "idle" } },
 }
 const current = () => ({ server, id: id(), key: `${server.id}\n${id()}` })
 const input = { get session() { return current() }, active: true, compact: false }
-const fixture = window.fixture = { calls, chats, select, change, setLocale, opened: [] }
+const fixture = window.fixture = {
+  calls, chats, select, change, setLocale, opened: [], commands: {}, imports: [], toasts: [],
+  move: () => fixture.commands.position().run(),
+}
 function mount(plugin) {
   return createRoot(dispose => {
     const ctx = {
       locale: { locale }, servers: { list: () => [server.id], get: () => server },
       system: { openExternal: url => fixture.opened.push(url) },
+      toast: { show(options) {
+        fixture.toasts.push(options)
+        return { dismiss() { fixture.toasts = fixture.toasts.filter(t => t !== options) } }
+      } },
       sessions: { current }, tabs: { list: () => [], open: s => select(s.id) }, screen: { current: () => undefined },
       ui: { Icon: () => document.createElement("i") }, t: key => plugin.i18n.en[key],
       signal: new AbortController().signal,
@@ -76,7 +103,7 @@ function mount(plugin) {
           document.head.append(style)
           onCleanup(() => style.remove())
         } else if (token === Command) {
-          fixture.move = () => value().run()
+          if (plugin === monitor) fixture.commands[value().id] = value
         } else if (token === Slot) {
           insert(value.at === "session.header" ? $("header") : $("footer"), value.render(input))
         } else if (token === ComposerPill) {

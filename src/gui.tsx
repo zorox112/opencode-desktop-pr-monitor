@@ -7,6 +7,7 @@ import { Icon } from "./icons"
 import { counts, en, remaining, ru, summary } from "./labels"
 import { Popover, type Anchor } from "./popover"
 import type { Chat } from "./rpc"
+import { scanHistory } from "./scan"
 import css from "./monitor.css?raw"
 
 type BadgeProps = { server: string; sessionID: string; title: string }
@@ -41,6 +42,42 @@ export default Plugin.define({
     ctx.add(Command, () => ({
       id: "position", title: labels().position,
       run() { close(); ctx.stores.position.set({ header: !header() }) },
+    }))
+    const [scanning, setScanning] = createSignal(false)
+    ctx.add(Command, () => ({
+      id: "init", title: labels().init, description: labels().initHint, enabled: !scanning(),
+      slash: { name: "pr-init" }, keywords: "PR Monitor init scan import history поиск история форки",
+      async run() {
+        if (scanning()) return
+        const clients = ctx.servers.list().flatMap(id => {
+          const server = ctx.servers.get(id)
+          return server?.connected ? [server.client] : []
+        })
+        if (!clients.length) {
+          ctx.toast.show({ title: labels().offline, variant: "error" })
+          return
+        }
+        setScanning(true)
+        const stop = new AbortController()
+        const signal = AbortSignal.any([ctx.signal, stop.signal])
+        const toast = ctx.toast.show({
+          title: labels().searching, variant: "loading", persistent: true,
+          actions: [{ label: labels().stop, run: () => stop.abort() }],
+        })
+        try {
+          const result = await scanHistory(clients, signal)
+          signal.throwIfAborted()
+          ctx.toast.show({
+            title: result.failed ? labels().partial : labels().complete, description: labels().report(result),
+            variant: result.failed ? "error" : "success", duration: 9000,
+          })
+        } catch {
+          if (!ctx.signal.aborted) ctx.toast.show({ title: stop.signal.aborted ? labels().stopped : labels().partial })
+        } finally {
+          toast.dismiss()
+          setScanning(false)
+        }
+      },
     }))
 
     function Metrics(props: { chat: Chat; expanded: boolean }) {

@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ReviewLink, ReviewStatus } from "./adapter.ts"
 
-function excerpt(text: string, branch?: string) {
+export function excerpt(text: string, branch?: string) {
   const lines = text.replace(/```[\s\S]*?(?:```|$)/g, "")
     .replace(/-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|$)/g, "")
     .split(/\r?\n/)

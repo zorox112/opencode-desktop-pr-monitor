@@ -60,15 +60,16 @@ export function createReviewPolling(
     if (!controller.signal.aborted) finish(job, status)
   }
 
-  function track(link: ReviewLink) {
+  function track(link: ReviewLink, checked = false) {
     const key = reviewKey(link)
     if (jobs.has(key)) return false
-    const job: Job = { link, checked: 0, next: 0, stopped: false }
+    const job: Job = { link, checked: checked ? Date.now() : 0, next: 0, stopped: false }
     jobs.set(key, job)
     const links = sessions.get(link.sessionID) ?? new Set<Job>()
     links.add(job)
     sessions.set(link.sessionID, links)
-    void check(job)
+    if (checked) schedule(job)
+    else void check(job)
     return true
   }
 
@@ -108,5 +109,5 @@ export function createReviewPolling(
     sessions.clear()
   }
 
-  return { track, focus, timing, refresh, dispose }
+  return { track, has: (key: string) => jobs.has(key), focus, timing, refresh, dispose }
 }
