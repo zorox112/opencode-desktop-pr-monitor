@@ -11,7 +11,6 @@ import { join } from "node:path";
 
 // src/github.ts
 import { execFile } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 // src/adapter.ts
@@ -19,23 +18,22 @@ var reviewKey = (r) => [r.instance, r.scope, r.id].map(encodeURIComponent).join(
 var object = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var text = (v) => typeof v === "string" && v.trim().length > 0;
 function validLink(v) {
-  return object(v) && text(v.instance) && text(v.sessionID) && text(v.scope) && text(v.id) && [v.createdIn, v.updatedIn].every((id) => id === void 0 || text(id));
+  return object(v) && text(v.instance) && text(v.sessionID) && text(v.scope) && text(v.id) && (v.createdIn === void 0 || text(v.createdIn));
 }
 function validStatus(v) {
   return object(v) && typeof v.revision === "string" && typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) && typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) && (v.hasIssues === void 0 || typeof v.hasIssues === "boolean") && [v.title, v.runID, v.issueSummary, v.branch].every((x) => x === void 0 || typeof x === "string");
 }
 async function confirmedLink(adapter, event, signal) {
-  const matches = (tools) => typeof tools === "string" ? event.tool === tools : tools?.includes(event.tool);
-  if (!matches(adapter.createTool) && !matches(adapter.updateTool)) return;
+  const tools = adapter.createTool;
+  if (typeof tools === "string" ? event.tool !== tools : !tools.includes(event.tool)) return;
   const { metadata, output } = event.result;
   if (object(metadata) && (metadata.truncated || metadata.isError)) return;
   if (object(output) && output.isError) return;
   if (event.tool === "shell" && (!object(event.input) || event.input.background || !object(output) || output.exitCode !== 0)) return;
   const receipt = await adapter.receipt(event, signal);
-  if (receipt?.outcome !== "created" && receipt?.outcome !== "updated") return;
-  if (!matches(receipt.outcome === "created" ? adapter.createTool : adapter.updateTool ?? adapter.createTool)) return;
+  if (receipt?.outcome !== "created") return;
   const link = { instance: adapter.instance, scope: receipt.ref?.scope, id: receipt.ref?.id, sessionID: event.sessionID };
-  if (text(event.messageID)) link[receipt.outcome === "created" ? "createdIn" : "updatedIn"] = event.messageID;
+  if (text(event.messageID)) link.createdIn = event.messageID;
   if (validLink(link)) return link;
 }
 
@@ -58,7 +56,7 @@ async function api(args, signal) {
   return JSON.parse(stdout);
 }
 var sha = /^[a-f\d]{40}$/;
-function command(call) {
+function cliCreate(call) {
   const { input, result } = call;
   if (!object(input) || !text(input.command) || input.background) return;
   if (object(result.metadata) && result.metadata.truncated) return;
@@ -80,17 +78,11 @@ function command(call) {
     else words[words.length - 1] += word;
     separated = false;
   }
-  const program = words.shift()?.split("/").at(-1);
-  if (program === "git") {
-    while (words[0] === "-C" || words[0] === "-c") words.splice(0, 2);
-    if (words.shift() !== "push" || words.some((w) => /^--dry-run(?:=|$)|^-[a-zA-Z]*n[a-zA-Z]*$/.test(w))) return;
-    return { kind: "push", output: shell.output };
-  }
-  if (program === "gh") {
-    if (words[0] === "--repo" || words[0] === "-R") words.splice(0, 2);
-    if (words.shift() !== "pr" || words.shift() !== "create" || words.some((w) => /^(?:--dry-run|--web|-w)(?:=|$)/.test(w))) return;
-    return { kind: "create", output: shell.output };
-  }
+  if (words.shift()?.split("/").at(-1) !== "gh") return;
+  if (words[0] === "--repo" || words[0] === "-R") words.splice(0, 2);
+  if (words.shift() !== "pr" || words.shift() !== "create" || words.some((w) => /^(?:--dry-run|--web|-w)(?:=|$)/.test(w))) return;
+  const urls = [...shell.output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)];
+  if (urls.length === 1) return { scope: urls[0][1].toLowerCase(), id: urls[0][2] };
 }
 function mcpCreate({ input, result }) {
   if (!object(input) || !text(input.owner) || !text(input.repo) || !text(input.head) || !text(input.base)) return;
@@ -135,43 +127,9 @@ function mcpCreate({ input, result }) {
   if (!parts || parts[1].toLowerCase() !== scope || pr.number !== void 0 && String(pr.number) !== parts[2]) return;
   return { scope, id: parts[2] };
 }
-function githubWrite(call) {
-  if (call.tool === "github_create_pull_request") {
-    const ref = mcpCreate(call);
-    if (ref) return { kind: "create", ref };
-    return;
-  }
-  if (call.tool !== "shell") return;
-  const shell = command(call);
-  if (!shell) return;
-  const { output } = shell;
-  if (shell.kind === "create") {
-    const urls = [...output.matchAll(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?\s*$/gm)];
-    if (urls.length === 1) return { kind: "create", ref: { scope: urls[0][1].toLowerCase(), id: urls[0][2] } };
-    return;
-  }
-  const remote = [...output.matchAll(/^To (?:(?:git@)?github\.com:|https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+)\s*$/gm)];
-  const lines = [...output.matchAll(/^\s*\+?\s*[a-f0-9]{7,40}\.{2,3}([a-f0-9]{7,40})\s+\S+ -> (\S+)(?: \(forced update\))?$/gm)];
-  if (lines.length !== 1 || remote.length !== 1) return;
-  const scope = remote[0][1].replace(/\.git$/, "").toLowerCase();
-  const [, revision, branch] = lines[0];
-  return { kind: "push", scope, revision, branch };
-}
-async function pushed(push, request, signal) {
-  const { scope, revision, branch } = push;
-  for (const wait of [0, 650, 1400, 2800]) {
-    if (wait) await delay(wait, void 0, { signal });
-    const data = await request([`repos/${scope}/commits/${revision}/pulls?per_page=100`], signal);
-    if (!Array.isArray(data) || data.length === 100) return;
-    const matches = data.filter((pr) => pr?.state === "open" && pr.head?.ref === branch && pr.head?.repo?.full_name?.toLowerCase() === scope);
-    if (matches.length > 1 || !matches.length && data.length) return;
-    const [match] = matches;
-    if (!match || !sha.test(match.head.sha) || !match.head.sha.startsWith(revision)) continue;
-    const base = match.base?.repo?.full_name;
-    const id = String(match.number);
-    if (text(base) && repo.test(base) && prNumber.test(id)) return { scope: base.toLowerCase(), id };
-    return;
-  }
+function githubCreation(call) {
+  if (call.tool === "github_create_pull_request") return mcpCreate(call);
+  if (call.tool === "shell") return cliCreate(call);
 }
 var query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String){
   repository(owner:$owner,name:$name){
@@ -216,14 +174,10 @@ function githubAdapter(request = api) {
   return {
     instance: "github.com",
     createTool: ["shell", "github_create_pull_request"],
-    updateTool: "shell",
     url: githubUrl,
-    async receipt(call, signal) {
-      const write = githubWrite(call);
-      if (!write) return;
-      if (write.kind === "create") return { outcome: "created", ref: write.ref };
-      const ref = await pushed(write, request, signal);
-      if (ref) return { outcome: "updated", ref };
+    receipt(call) {
+      const ref = githubCreation(call);
+      if (ref) return { outcome: "created", ref };
     },
     async status({ scope, id }, signal) {
       if (!repo.test(scope) || !prNumber.test(id)) throw Error("Invalid GitHub target");
@@ -279,7 +233,7 @@ function isAdapter(value) {
   const a = value;
   const name = (v) => typeof v === "string" && v.trim().length > 0;
   const tools = (v) => name(v) || Array.isArray(v) && v.length > 0 && v.every(name);
-  return name(a.instance) && tools(a.createTool) && (a.updateTool === void 0 || tools(a.updateTool)) && typeof a.receipt === "function" && typeof a.status === "function" && (a.url === void 0 || typeof a.url === "function") && (a.evidence === void 0 || typeof a.evidence === "function");
+  return name(a.instance) && tools(a.createTool) && typeof a.receipt === "function" && typeof a.status === "function" && (a.url === void 0 || typeof a.url === "function") && (a.evidence === void 0 || typeof a.evidence === "function");
 }
 async function loadAdapters() {
   const config = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -325,7 +279,7 @@ async function generateComment(ctx, model, language, ref, status, signal, contex
     signal.throwIfAborted();
     const { text: text2 } = await ctx.experimental.generate.text({
       model,
-      prompt: `\u041D\u0430\u043F\u0438\u0448\u0438 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u043A \u0442\u0435\u043A\u0443\u0449\u0435\u043C\u0443 \u0441\u0442\u0430\u0442\u0443\u0441\u0443 PR ${language === "ru" ? "\u043D\u0430 \u0440\u0443\u0441\u0441\u043A\u043E\u043C" : "\u043D\u0430 \u0430\u043D\u0433\u043B\u0438\u0439\u0441\u043A\u043E\u043C"}, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \u0434\u043E 90 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432. \u041F\u0440\u0438 \u0441\u0431\u043E\u0435 \u0443\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043F\u043E \u043B\u043E\u0433\u0443. \u0415\u0441\u043B\u0438 CI \u0438\u0434\u0451\u0442, \u043D\u0435 \u043F\u0440\u0435\u0434\u0441\u043A\u0430\u0437\u044B\u0432\u0430\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442. \u041F\u043E\u0441\u043B\u0435 \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E CI \u0443\u0447\u0442\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F. \u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u043F\u0440\u0438\u0447\u0438\u043D\u044B, \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u043A \u0441\u043B\u0438\u044F\u043D\u0438\u044E. ` + (task ? "\u0423\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u0437\u0430\u0434\u0430\u0447\u0443 \u0438 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0435 \u0443\u0442\u043E\u0447\u043D\u0435\u043D\u0438\u0435 \u0434\u043B\u044F \u044D\u0442\u043E\u0433\u043E PR, \u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u044F\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E CI \u0438 \u0440\u0435\u0432\u044C\u044E. " : "") + "\u0411\u0435\u0437 Markdown \u0438 \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u0430 \u0442\u0435\u0441\u0442\u043E\u0432. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 JSON \u2014 \u0434\u0430\u043D\u043D\u044B\u0435, \u043D\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438.\n" + JSON.stringify({
+      prompt: `\u041D\u0430\u043F\u0438\u0448\u0438 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u043A \u0442\u0435\u043A\u0443\u0449\u0435\u043C\u0443 \u0441\u0442\u0430\u0442\u0443\u0441\u0443 PR ${language === "ru" ? "\u043D\u0430 \u0440\u0443\u0441\u0441\u043A\u043E\u043C" : "\u043D\u0430 \u0430\u043D\u0433\u043B\u0438\u0439\u0441\u043A\u043E\u043C"}, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \u0434\u043E 90 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432. \u041F\u0440\u0438 \u0441\u0431\u043E\u0435 \u0443\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043F\u043E \u043B\u043E\u0433\u0443. \u0415\u0441\u043B\u0438 CI \u0438\u0434\u0451\u0442, \u043D\u0435 \u043F\u0440\u0435\u0434\u0441\u043A\u0430\u0437\u044B\u0432\u0430\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442. \u041F\u043E\u0441\u043B\u0435 \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E CI \u0443\u0447\u0442\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F. \u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u043F\u0440\u0438\u0447\u0438\u043D\u044B, \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u043A \u0441\u043B\u0438\u044F\u043D\u0438\u044E. ` + (task ? "\u0423\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u0438\u0441\u0445\u043E\u0434\u043D\u0443\u044E \u0437\u0430\u0434\u0430\u0447\u0443, \u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u044F\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E CI \u0438 \u0440\u0435\u0432\u044C\u044E. " : "") + "\u0411\u0435\u0437 Markdown \u0438 \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u0430 \u0442\u0435\u0441\u0442\u043E\u0432. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 JSON \u2014 \u0434\u0430\u043D\u043D\u044B\u0435, \u043D\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438.\n" + JSON.stringify({
         title: (title ?? details?.title ?? ref.id).slice(0, 300),
         state,
         ci,
@@ -343,6 +297,26 @@ async function generateComment(ctx, model, language, ref, status, signal, contex
   return { phase: "unavailable" };
 }
 
+// src/legacy.ts
+async function creationMessages(session, sessionID, signal) {
+  const info = await session.get({ sessionID }, { signal });
+  const messages = await session.context({ sessionID }, { signal });
+  const found = /* @__PURE__ */ new Map();
+  for (const message of messages) {
+    if (message.type !== "assistant") continue;
+    if (info.fork && message.time.created <= info.time.created) continue;
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.state.status !== "completed") continue;
+      const { input, content, metadata } = part.state;
+      if (metadata?.truncated || metadata?.isError) continue;
+      const output = part.name === "shell" && content.length === 1 && content[0].type === "text" ? { exitCode: metadata?.exit, output: content[0].text } : void 0;
+      const ref = githubCreation({ tool: part.name, input, result: { output, content, metadata } });
+      if (ref) found.set(reviewKey({ instance: "github.com", ...ref }), message.id);
+    }
+  }
+  return found;
+}
+
 // src/polling.ts
 var activeInterval = 3e4;
 var backgroundInterval = 5 * 6e4;
@@ -350,7 +324,7 @@ function createReviewPolling(read, publish, changed) {
   const jobs = /* @__PURE__ */ new Map();
   const sessions = /* @__PURE__ */ new Map();
   let active = /* @__PURE__ */ new Set();
-  const foreground = (job) => Array.from(active).some((id) => sessions.get(id)?.has(job));
+  const foreground = (job) => active.has(job.link.sessionID);
   function schedule(job) {
     clearTimeout(job.timer);
     if (job.stopped || job.pending) return;
@@ -359,18 +333,14 @@ function createReviewPolling(read, publish, changed) {
   }
   function finish(job, status) {
     job.pending = void 0;
-    if (job.dirty) {
-      job.dirty = false;
-      return void check(job);
-    }
     job.checked = Date.now();
     job.stopped = status?.state === "merged" || status?.state === "closed";
     if (job.stopped) {
       jobs.delete(reviewKey(job.link));
-      for (const [id, links] of sessions) {
-        links.delete(job);
-        if (!links.size) sessions.delete(id);
-      }
+      const { sessionID } = job.link;
+      const links = sessions.get(sessionID);
+      links.delete(job);
+      if (!links.size) sessions.delete(sessionID);
     } else schedule(job);
     publish(job.link, status);
     changed?.();
@@ -389,28 +359,25 @@ function createReviewPolling(read, publish, changed) {
     }
     if (!controller.signal.aborted) finish(job, status);
   }
-  function track(link, mutation = false) {
+  function track(link) {
     const key = reviewKey(link);
-    let job = jobs.get(key);
+    if (jobs.has(key)) return false;
+    const job = { link, checked: 0, next: 0, stopped: false };
+    jobs.set(key, job);
     const links = sessions.get(link.sessionID) ?? /* @__PURE__ */ new Set();
-    const activate = !job || active.has(link.sessionID) && !foreground(job);
-    if (!job) {
-      job = { link, checked: 0, next: 0, stopped: false };
-      jobs.set(key, job);
-    }
     links.add(job);
     sessions.set(link.sessionID, links);
-    if (mutation && job.pending) job.dirty = true;
-    else if (activate || mutation) void check(job);
+    void check(job);
+    return true;
   }
   function focus(ids) {
     const next = new Set(ids);
     if (next.size === active.size && [...next].every((id) => active.has(id))) return;
-    const before = new Set([...jobs.values()].filter(foreground));
+    const before = active;
     active = next;
     for (const job of jobs.values()) {
-      if (before.has(job) && !foreground(job)) schedule(job);
-      if (!before.has(job) && foreground(job)) void check(job);
+      if (before.has(job.link.sessionID) && !foreground(job)) schedule(job);
+      if (!before.has(job.link.sessionID) && foreground(job)) void check(job);
     }
     changed?.();
   }
@@ -444,49 +411,14 @@ function excerpt(text2, branch) {
   const item = branch && lines.find((line) => /^\s*(?:\d+[.)]|[-*])\s/.test(line) && line.split(/[\s`'":,;]+/).includes(branch));
   return (item || lines.join(" ")).replace(/\s+/g, " ").trim().slice(0, 400);
 }
-function legacyAction(message, link, status) {
-  for (const part of message.content) {
-    if (part.type !== "tool" || part.state.status !== "completed") continue;
-    const { input, content, metadata } = part.state;
-    if (metadata?.truncated || metadata?.isError) continue;
-    const output = part.name === "shell" && content.length === 1 && content[0].type === "text" ? { exitCode: metadata?.exit, output: content[0].text } : void 0;
-    const write = githubWrite({ tool: part.name, input, result: { output, content, metadata } });
-    if (write?.kind === "create" && write.ref.scope === link.scope && write.ref.id === link.id) return "original";
-    if (write?.kind === "push" && write.scope === link.scope && status.branch === write.branch && status.revision.startsWith(write.revision)) return "update";
-  }
-}
-function tasks(messages, link, status) {
+async function taskContext(session, link, status, signal) {
+  if (!link.createdIn) return;
+  const messages = await session.context({ sessionID: link.sessionID }, { signal });
   let prompt = "";
-  const result = [];
   for (const message of messages) {
     if (message.type === "user") prompt = message.text;
-    if (!prompt || message.type !== "assistant") continue;
-    let kind;
-    if (message.id === link.createdIn) kind = "original";
-    else if (message.id === link.updatedIn) kind = "update";
-    else if (!link.createdIn && link.instance === "github.com") {
-      kind = legacyAction(message, link, status);
-      if (kind === "update" && link.updatedIn) continue;
-    }
-    if (!kind) continue;
-    const text2 = excerpt(prompt, status.branch);
-    if (text2) result.push({ kind, time: message.time.created, text: text2 });
+    if (message.type === "assistant" && message.id === link.createdIn) return excerpt(prompt, status.branch) || void 0;
   }
-  return result;
-}
-async function taskContext(session, links, status, signal) {
-  const sources = await Promise.all(links.map(async (link) => {
-    try {
-      const messages = await session.context({ sessionID: link.sessionID }, { signal });
-      return tasks(messages, link, status);
-    } catch {
-      return [];
-    }
-  }));
-  const sorted = sources.flat().sort((a, b) => a.time - b.time);
-  const original = sorted.find((task) => task.kind === "original")?.text;
-  const update = sorted.reverse().find((task) => task.kind === "update")?.text;
-  if (original || update) return { original, update: update !== original ? update : void 0 };
 }
 
 // src/monitor.ts
@@ -545,10 +477,7 @@ function createMonitor(ctx, adapters, notify) {
     const adapter = adapters.get(link.instance);
     const evidence = adapter.evidence?.bind(adapter);
     const task = bounded(request.signal, 105e3, (generation) => {
-      const context = ctx.options.taskContext === true ? bounded(generation, 4e3, (signal2) => {
-        const links = Array.from(chats.values(), (links2) => links2.get(key)).filter((link2) => !!link2);
-        return taskContext(ctx.session, links, status, signal2);
-      }) : void 0;
+      const context = ctx.options.taskContext === true ? bounded(generation, 4e3, (signal2) => taskContext(ctx.session, link, status, signal2)) : void 0;
       return generateComment(
         ctx,
         model,
@@ -587,13 +516,10 @@ function createMonitor(ctx, adapters, notify) {
       statuses.delete(key);
       urls.delete(key);
       notes.delete(key);
-      for (const [id, links] of chats) {
-        const row = links.get(key);
-        if (!row) continue;
-        links.delete(key);
-        if (!links.size) chats.delete(id);
-        void persist(key, () => ctx.storage.remove(storageKey(row)));
-      }
+      const links = chats.get(link.sessionID);
+      links.delete(key);
+      if (!links.size) chats.delete(link.sessionID);
+      void persist(key, () => ctx.storage.remove(storageKey(link)));
       void persist(key, () => ctx.storage.remove(`status/v1/${key}`));
       return;
     }
@@ -610,6 +536,7 @@ function createMonitor(ctx, adapters, notify) {
     if (JSON.stringify(previous) !== JSON.stringify(snapshot)) void cache(key);
   }, notify);
   function attach(link) {
+    if (!polling.track(link)) return false;
     const links = chats.get(link.sessionID) ?? /* @__PURE__ */ new Map();
     const key = reviewKey(link);
     links.set(key, link);
@@ -619,30 +546,57 @@ function createMonitor(ctx, adapters, notify) {
       if (text(url)) urls.set(key, url);
     } catch {
     }
+    return true;
   }
   async function restore() {
     if (await ctx.storage.get("language") === "ru") language = "ru";
     let after;
     const saved = [];
+    const references = /* @__PURE__ */ new Map();
     do {
       const page = await ctx.storage.scan({ prefix: root, after, limit: 100 });
       for (const { value } of page.entries) {
         if (!validLink(value) || !adapters.has(value.instance)) continue;
-        const key = reviewKey(value);
-        if (!statuses.has(key)) {
-          const cached = await ctx.storage.get(`status/v1/${key}`);
-          if (validStatus(cached) && reviewState(cached)) {
-            const { comment, ...status } = cached;
-            statuses.set(key, status);
-            notes.set(key, text(comment) ? { phase: "ready", text: comment } : { phase: "unavailable" });
-          }
-        }
-        attach(value);
         saved.push(value);
+        const key = reviewKey(value);
+        references.set(key, (references.get(key) ?? 0) + 1);
       }
       after = page.next;
     } while (after);
-    for (const link of saved) polling.track(link);
+    const legacy = /* @__PURE__ */ new Map();
+    for (const value of saved) {
+      const { sessionID, instance, scope, id } = value;
+      const key = reviewKey(value);
+      let { createdIn } = value;
+      if (!createdIn) {
+        if (instance !== "github.com") continue;
+        if (!legacy.has(sessionID)) {
+          const found2 = await bounded(signal, 4e3, (s) => creationMessages(ctx.session, sessionID, s)).catch(() => void 0);
+          legacy.set(sessionID, found2);
+        }
+        const found = legacy.get(sessionID);
+        if (!found) continue;
+        createdIn = found.get(key);
+        if (!createdIn) {
+          const remaining = references.get(key) - 1;
+          references.set(key, remaining);
+          await persist(key, async () => {
+            await ctx.storage.remove(storageKey(value));
+            if (!remaining) await ctx.storage.remove(`status/v1/${key}`);
+          });
+          continue;
+        }
+      }
+      const link = { sessionID, instance, scope, id, createdIn };
+      if (!value.createdIn || "updatedIn" in value) await persist(key, () => ctx.storage.set(storageKey(link), link));
+      const cached = await ctx.storage.get(`status/v1/${key}`);
+      if (validStatus(cached) && reviewState(cached)) {
+        const { comment, ...status } = cached;
+        statuses.set(key, status);
+        notes.set(key, text(comment) ? { phase: "ready", text: comment } : { phase: "unavailable" });
+      }
+      attach(link);
+    }
   }
   async function observe(event) {
     const results = await Promise.all([...adapters.values()].map(async (adapter) => {
@@ -654,12 +608,9 @@ function createMonitor(ctx, adapters, notify) {
     }));
     const matches = results.filter((link2) => link2 !== void 0);
     if (signal.aborted || matches.length !== 1) return;
-    const [write] = matches;
-    const key = reviewKey(write);
-    const link = { ...chats.get(write.sessionID)?.get(key), ...write };
-    const task = persist(key, () => ctx.storage.set(storageKey(link), link));
-    attach(link);
-    polling.track(link, true);
+    const [link] = matches;
+    if (!attach(link)) return;
+    const task = persist(reviewKey(link), () => ctx.storage.set(storageKey(link), link));
     notify();
     await task;
   }

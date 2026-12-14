@@ -1,7 +1,7 @@
 export type ReviewRef = { scope: string; id: string }
 export type Target = ReviewRef & { instance: string }
-// Assistant message IDs, never the text of the conversation.
-export type ReviewLink = Target & { sessionID: string; createdIn?: string; updatedIn?: string }
+// Older links may lack the assistant message ID for the creation receipt.
+export type ReviewLink = Target & { sessionID: string; createdIn?: string }
 export type ReviewRun = { revision: string; runID: string }
 export type ReviewEvidence = { title: string; log: string; diff?: string }
 export type ReviewStatus = {
@@ -19,12 +19,11 @@ export type ToolResult = {
   input: unknown
   result: { output?: unknown; metadata?: unknown; content?: unknown }
 }
-export type Receipt = { outcome: "created" | "updated" | "existing"; ref: ReviewRef }
+export type Receipt = { outcome: "created"; ref: ReviewRef }
 type ToolNames = string | readonly string[]
 export interface ReviewAdapter {
   readonly instance: string
   readonly createTool: ToolNames
-  readonly updateTool?: ToolNames
   url?(ref: ReviewRef): string | undefined
   receipt(call: ToolResult, signal: AbortSignal): Receipt | undefined | Promise<Receipt | undefined>
   status(ref: ReviewRef, signal: AbortSignal): Promise<ReviewStatus>
@@ -37,7 +36,7 @@ export const text = (v: unknown): v is string => typeof v === "string" && v.trim
 
 export function validLink(v: unknown): v is ReviewLink {
   return object(v) && text(v.instance) && text(v.sessionID) && text(v.scope) && text(v.id) &&
-    [v.createdIn, v.updatedIn].every(id => id === undefined || text(id))
+    (v.createdIn === undefined || text(v.createdIn))
 }
 
 export function validStatus(v: unknown): v is ReviewStatus {
@@ -50,16 +49,15 @@ export function validStatus(v: unknown): v is ReviewStatus {
 
 export async function confirmedLink(adapter: ReviewAdapter, event: ToolResult & { sessionID: string; messageID?: string },
   signal: AbortSignal): Promise<ReviewLink | undefined> {
-  const matches = (tools?: ToolNames) => typeof tools === "string" ? event.tool === tools : tools?.includes(event.tool)
-  if (!matches(adapter.createTool) && !matches(adapter.updateTool)) return
+  const tools = adapter.createTool
+  if (typeof tools === "string" ? event.tool !== tools : !tools.includes(event.tool)) return
   const { metadata, output } = event.result
   if (object(metadata) && (metadata.truncated || metadata.isError)) return
   if (object(output) && output.isError) return
   if (event.tool === "shell" && (!object(event.input) || event.input.background || !object(output) || output.exitCode !== 0)) return
   const receipt = await adapter.receipt(event, signal)
-  if (receipt?.outcome !== "created" && receipt?.outcome !== "updated") return
-  if (!matches(receipt.outcome === "created" ? adapter.createTool : adapter.updateTool ?? adapter.createTool)) return
+  if (receipt?.outcome !== "created") return
   const link: ReviewLink = { instance: adapter.instance, scope: receipt.ref?.scope, id: receipt.ref?.id, sessionID: event.sessionID }
-  if (text(event.messageID)) link[receipt.outcome === "created" ? "createdIn" : "updatedIn"] = event.messageID
+  if (text(event.messageID)) link.createdIn = event.messageID
   if (validLink(link)) return link
 }
