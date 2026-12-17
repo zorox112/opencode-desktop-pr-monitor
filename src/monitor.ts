@@ -114,6 +114,7 @@ export function createMonitor(ctx: Pick<Plugin.Context, "storage" | "experimenta
     const snapshot: ReviewStatus = { state: status.state, revision: status.revision, ci: status.ci,
       ...(status.title && { title: status.title }),
       ...(typeof status.hasConflicts === "boolean" && { hasConflicts: status.hasConflicts }),
+      ...(typeof status.draft === "boolean" && { draft: status.draft }),
       ...(typeof status.approved === "boolean" && { approved: status.approved }),
       ...(typeof status.hasIssues === "boolean" && { hasIssues: status.hasIssues }) }
     // Only the displayed state triggers research, even across a reload or a failed generation.

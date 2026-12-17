@@ -18,7 +18,7 @@ const sha = /^[a-f\d]{40}$/
 const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String,$reviewCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      number state title headRefOid headRefName mergeable
+      number state title headRefOid headRefName mergeable isDraft
       latestOpinionatedReviews(first:100,after:$reviewCursor){
         pageInfo{hasNextPage endCursor}
         nodes{state}
@@ -43,6 +43,7 @@ type Check = {
 type Pull = {
   number: number; state: string; title: string; headRefOid: string; headRefName?: string
   mergeable?: "CONFLICTING" | "MERGEABLE" | "UNKNOWN"
+  isDraft?: boolean
   latestOpinionatedReviews?: {
     nodes: { state: string }[]
     pageInfo: { hasNextPage: boolean; endCursor: string | null }
@@ -58,6 +59,7 @@ export function interpret(pull: Pull): ReviewStatus {
   const state = pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : pull.state === "OPEN" ? "open" : "unknown"
   const status: ReviewStatus = { state, title: pull.title, revision: pull.headRefOid, branch: pull.headRefName, ci: "unknown" }
   if (state !== "open") return status
+  if (typeof pull.isDraft === "boolean") status.draft = pull.isDraft
   // UNKNOWN means GitHub is still computing mergeability. Branch rules do not count.
   if (pull.mergeable === "CONFLICTING") status.hasConflicts = true
   else if (pull.mergeable === "MERGEABLE") status.hasConflicts = false
@@ -107,7 +109,7 @@ export function githubAdapter(request: Api = api): ReviewAdapter {
         const pull = page.data?.repository?.pullRequest
         if (!pull || String(pull.number) !== id || !sha.test(pull.headRefOid) || (head && head !== pull.headRefOid)) throw Error("Inconsistent GitHub response")
         const result = interpret(pull)
-        if (result.state !== "open" || result.hasConflicts || result.hasIssues) return result
+        if (result.state !== "open" || result.hasConflicts || result.ci !== "passed" || result.hasIssues) return result
         head = pull.headRefOid
         const info = pull.reviewThreads?.pageInfo
         if (info?.hasNextPage) {
@@ -115,7 +117,7 @@ export function githubAdapter(request: Api = api): ReviewAdapter {
           cursor = info.endCursor
           continue
         }
-        if (result.ci !== "passed" || result.approved !== undefined) return result
+        if (result.draft || result.approved !== undefined) return result
         const next = pull.latestOpinionatedReviews?.pageInfo.endCursor
         if (!next || next === reviewCursor) throw Error("Incomplete GitHub reviews")
         reviewCursor = next

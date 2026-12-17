@@ -36,9 +36,10 @@ case "$*" in
   *) exit 99;;
 esac
 `, { mode: 0o755 })
-function status(ci, hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2", reviewID = "CR-91", approved = false, hasConflicts = false) {
+function status(ci, { hasIssues = false, state = "OPEN", revision = "R1", runID = "1.2", reviewID = "CR-91",
+  approved = false, hasConflicts = false, draft = false } = {}) {
   writeFileSync(`${home}/${reviewID}`, JSON.stringify({
-    space: "shop", reviewID, title: "Pay", revision, runID, state, ci, hasIssues, approved, hasConflicts,
+    space: "shop", reviewID, title: "Pay", revision, runID, state, ci, hasIssues, approved, hasConflicts, draft,
     issueSummary: "Use a receipt",
   }))
 }
@@ -143,7 +144,7 @@ try {
   await run(fork.id, "corp review show CR-91 --json")
   await run(fork.id, "corp review publish CR-90 --json")
   assert.deepEqual((await sync()).chats.map(c => c.id), [parent.id])
-  status("FAILURE", false, "OPEN", "R2", "2.1")
+  status("FAILURE", { revision: "R2", runID: "2.1" })
   await run(fork.id, "corp review publish CR-91 --json", "Guard the retry when the app returns.")
   await run(fork.id, "corp review show CR-91 --json")
   const forked = await context(fork.id)
@@ -157,7 +158,7 @@ try {
   assert.equal(comments.length, 1)
   status("RUNNING")
   await expect(1, "running", parent.id)
-  status("SUCCESS", true)
+  status("SUCCESS", { hasIssues: true })
   await expect(1, "issues", parent.id)
   assert.match(JSON.stringify(comments.at(-1).messages), /Use a receipt/)
   status("SUCCESS")
@@ -165,33 +166,45 @@ try {
   await client.location.reload({})
   await expect(1, "review")
   assert.equal(comments.length, 4)
-  status("SUCCESS", false, "OPEN", "R1", "1.2", "CR-91", true)
+  status("SUCCESS", { approved: true })
   await expect(1, "ok", parent.id)
   await expect(1, "ok", parent.id)
   await client.location.reload({})
   await expect(1, "ok")
   assert.equal(comments.length, 5)
-  status("FAILURE", true, "OPEN", "R1", "1.2", "CR-91", false, true)
+  status("FAILURE", { hasIssues: true, hasConflicts: true })
   await expect(1, "conflict", parent.id)
   assert.doesNotMatch(JSON.stringify(comments.at(-1).messages), /Checkout timeout|Use a receipt/)
-  status("SUCCESS", false, "OPEN", "R1", "1.2", "CR-91", true, true)
+  status("SUCCESS", { approved: true, hasConflicts: true })
   await expect(1, "conflict", parent.id)
   assert.equal(comments.length, 6)
-  status("SUCCESS", false, "OPEN", "R1", "1.2", "CR-91", true)
+  status("SUCCESS", { approved: true })
   await expect(1, "ok", parent.id)
   assert.equal(comments.length, 7)
+  status("SUCCESS", { draft: true, approved: true })
+  await expect(1, "draft", parent.id)
+  assert.match(JSON.stringify(comments.at(-1).messages), /draft/)
+  assert.doesNotMatch(JSON.stringify(comments.at(-1).messages), /approved/)
+  await client.location.reload({})
+  await expect(1, "draft")
+  status("RUNNING", { draft: true })
+  await expect(1, "draft", parent.id)
+  assert.equal(comments.length, 8)
+  status("SUCCESS", { draft: false })
+  await expect(1, "review", parent.id)
+  assert.equal(comments.length, 9)
   for (const call of comments) {
     assert.equal(call.tools?.length ?? 0, 0)
     assert.doesNotMatch(JSON.stringify(call.messages), /Private conversation marker/)
     assert.match(JSON.stringify(call.messages), /Confirm one payment per cart/)
     assert.doesNotMatch(JSON.stringify(call.messages), /Guard the retry when the app returns/)
   }
-  status("SUCCESS", false, "LANDED")
+  status("SUCCESS", { state: "LANDED" })
   await expect(0, "merged", parent.id)
   assert.deepEqual(await context(parent.id), original)
   assert.deepEqual(await context(fork.id), forked)
   assert.equal((await client.session.list({})).data.length, 2)
-  console.log("PASS OpenCode: external JS adapter, live edit, isolated fork, original task, approval, merge conflict and resolution, clean histories")
+  console.log("PASS OpenCode: external JS adapter, live edit, isolated fork, original task, approval, conflict, draft → ready, clean histories")
 
   // Create reviews while the adapter is absent. Fork twice and archive a
   // different parent so inherited creations cannot be filtered by dedup alone.
@@ -204,7 +217,7 @@ try {
   await loadAdapter("export default {}", [])
   async function create(chat, id) {
     writeFileSync(`${home}/created`, id)
-    status("SUCCESS", false, "OPEN", "R1", "1.2", id)
+    status("SUCCESS", { reviewID: id })
     await run(chat.id, "corp review create --json", `Original task for ${id}`)
   }
   await create(fork, "CR-92")
@@ -227,7 +240,7 @@ try {
   assert.deepEqual(await scan(), { ...first, added: 0, existing: 3 })
   const deadline = Date.now() + 7000
   while (Date.now() < deadline && (await sync()).chats.some(c => c.rows[0].note.phase !== "ready")) await delay(50)
-  assert.equal(comments.length, 10)
+  assert.equal(comments.length, 12)
   for (const id of ["CR-92", "CR-93", "CR-95"]) {
     assert.equal(comments.filter(c => JSON.stringify(c.messages).includes(`Original task for ${id}`)).length, 1)
   }
@@ -241,7 +254,7 @@ try {
     }
   }
   assert.deepEqual(await rows(), expected)
-  assert.equal(comments.length, 10)
+  assert.equal(comments.length, 12)
   console.log("PASS /pr-init: private adapter, nested forks, archived parent, repeat scan, cached comments and unchanged histories")
 } finally {
   clearTimeout(timeout)

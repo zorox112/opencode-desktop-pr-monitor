@@ -13,6 +13,7 @@
 .prm [data-tone="conflict"], .prm[data-tone="conflict"] { --tone: light-dark(#a11d83, #ff92da); }
 .prm [data-tone="bad"], .prm[data-tone="bad"] { --tone: var(--v2-state-fg-danger, light-dark(#c43239, #ff8785)); }
 .prm [data-tone="issues"], .prm[data-tone="issues"] { --tone: light-dark(#9e5e00, #ebbc69); }
+.prm [data-tone="draft"], .prm[data-tone="draft"] { --tone: light-dark(#ba4708, #ff9b60); }
 .prm [data-tone="review"], .prm[data-tone="review"] { --tone: light-dark(#205fbd, #8cbcff); }
 .prm [data-tone="ok"], .prm[data-tone="ok"] { --tone: var(--v2-state-fg-success, light-dark(#177349, #63d89c)); }
 .prm-header, .prm-metrics, .prm-metrics > span, .prm-top, .prm-state, .prm-ref, .prm-top button {
@@ -40,6 +41,11 @@ button[data-slot="session-plugin-pill"]:has(> .prm-pill) > :not(.prm-pill) { dis
 @media (max-width: 370px) {
   .prm-metrics { gap: 4px; }
   .prm-metrics > span { gap: 2px; }
+}
+@media (max-width: 345px) {
+  .prm-metrics { gap: 3px; }
+  .prm-metrics > span { gap: 1px; }
+  .prm-metrics svg { width: 12px; }
 }
 .prm-metrics > svg { color: var(--prm-mid); }
 .prm-divider { height: 13px; border-left: 1px solid var(--prm-line); }

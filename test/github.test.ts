@@ -19,6 +19,8 @@ test("only direct creation can attach a PR; a successful push never queries GitH
   assert.equal(adapter.url?.(ref), url)
   const receipt = (cmd: string, value = url, exit = 0) => confirmedLink(adapter, call(cmd, value, exit), signal)
   assert.deepEqual(await receipt(`gh pr create --title "PR" --body 'one\ntwo'`, url + "\nhint: more..."), ref)
+  assert.deepEqual(await receipt("gh pr create --draft --fill"), ref)
+  assert.equal(await receipt("gh pr ready 42"), undefined)
   for (const cmd of ["echo", "gh pr view 42", "gh pr create --dry-run", "gh pr create --web", `gh pr create; echo ${url}`, "gh pr create && gh pr view"]) {
     assert.equal(await receipt(cmd), undefined)
   }
@@ -122,6 +124,37 @@ test("only confirmed GitHub merge conflicts override CI and review, never closur
     assert.equal(reviewState({ ...status, ci, hasIssues: true }), "conflict")
     assert.equal(reviewState({ ...status, ci, hasIssues: false, approved: true }), "conflict")
   }
+})
+
+test("draft ranks below conflicts, failed CI and open issues, but above approval and pending or missing CI", async () => {
+  const rollup = { state: "SUCCESS", contexts: { nodes: [{ id: "ci", state: "SUCCESS" }] } }
+  const pull = {
+    state: "OPEN", number: 42, title: "Pay", headRefOid: head, isDraft: true,
+    commits: { nodes: [{ commit: { oid: head, statusCheckRollup: rollup } }] },
+    latestOpinionatedReviews: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "reviews" } },
+  }
+  let resolved = false
+  const adapter = githubAdapter(async args => {
+    assert.ok(args.some(arg => arg.includes("isDraft")))
+    assert.ok(!args.includes("reviewCursor=reviews"))
+    const last = args.includes("cursor=threads")
+    const reviewThreads = {
+      nodes: last ? [{ isResolved: resolved, comments: { nodes: [] } }] : [],
+      pageInfo: { hasNextPage: !last, endCursor: "threads" },
+    }
+    return { data: { repository: { pullRequest: { ...pull, reviewThreads } } } }
+  })
+  assert.equal(reviewState(await adapter.status(ref, signal)), "issues")
+  resolved = true
+  const draft = await adapter.status(ref, signal)
+  assert.equal(reviewState(draft), "draft")
+  assert.equal(reviewState({ ...draft, hasConflicts: true }), "conflict")
+  assert.equal(reviewState({ ...draft, ci: "failed" }), "bad")
+  assert.equal(reviewState({ ...draft, ci: "pending" }), "draft")
+  assert.equal(reviewState({ ...draft, ci: "unknown", hasIssues: undefined }), "draft")
+  assert.equal(reviewState({ ...draft, approved: true }), "draft")
+  assert.equal(reviewState({ ...draft, draft: false, approved: false }), "review")
+  for (const state of ["closed", "merged"] as const) assert.equal(reviewState({ ...draft, state }), null)
 })
 
 test("passing CI waits for a current approval unless there are unresolved threads", async () => {

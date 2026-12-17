@@ -14,7 +14,7 @@ export const en = {
   report: ({ chats, added, existing, closed, failed }: ScanResult) =>
     `Chats checked: ${chats} · PRs added: ${added} · Already tracked: ${existing} · Closed or merged: ${closed}` +
     (failed ? ` · Errors: ${failed}` : ""),
-  conflict: "Conflict", bad: "CI failed", issues: "Open issues", review: "Awaiting review",
+  conflict: "Conflict", bad: "CI failed", issues: "Open issues", draft: "Draft", review: "Awaiting review",
   running: "CI running", unknown: "Unknown", ok: "All clear",
 }
 export type Labels = typeof en
@@ -31,7 +31,7 @@ export const ru: Labels = {
   report: ({ chats, added, existing, closed, failed }) =>
     `Проверено чатов: ${chats} · Добавлено PR: ${added} · Уже отслеживаются: ${existing} · Закрыты или смёржены: ${closed}` +
     (failed ? ` · Ошибок: ${failed}` : ""),
-  conflict: "Конфликт", bad: "CI упал", issues: "Есть ишью", review: "Ждёт код-ревью",
+  conflict: "Конфликт", bad: "CI упал", issues: "Есть ишью", draft: "Черновик", review: "Ждёт код-ревью",
   running: "CI идёт", unknown: "Нет данных", ok: "Всё чисто",
 }
 
