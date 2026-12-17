@@ -32,7 +32,8 @@ export default {
       revision: r.revision,
       runID: text(r.runID) ? r.runID : undefined, // Например, «842.2» — вторая попытка запуска 842.
       state: map(r.state, { OPEN: "open", LANDED: "merged", ABANDONED: "closed" }),
-      ci: map(r.ci, { QUEUED: "pending", RUNNING: "pending", SUCCESS: "passed", FAILURE: "failed" }),
+      // GitLab: проверяйте статус всего пайплайна MR, а не отдельных необязательных задач.
+      ci: map(r.ci, { QUEUED: "pending", RUNNING: "pending", MANUAL: "manual", SUCCESS: "passed", FAILURE: "failed" }),
       // Только подтверждённый конфликт с целевой веткой, не запрет слияния по правилам.
       hasConflicts: typeof r.hasConflicts === "boolean" ? r.hasConflicts : undefined,
       hasIssues: typeof r.hasIssues === "boolean" ? r.hasIssues : undefined,

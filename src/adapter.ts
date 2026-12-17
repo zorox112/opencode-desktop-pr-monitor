@@ -8,7 +8,8 @@ export type ReviewStatus = {
   revision: string
   runID?: string
   state: "open" | "merged" | "closed" | "unknown"
-  ci: "pending" | "passed" | "failed" | "unknown"
+  // "manual" means the pipeline is blocked, not just that an optional job can be run.
+  ci: "pending" | "manual" | "passed" | "failed" | "unknown"
   hasConflicts?: boolean // Confirmed merge conflicts with the target branch.
   hasIssues?: boolean
   draft?: boolean // GitLab draft / GitHub isDraft, independent of CI and approvals.
@@ -45,7 +46,7 @@ export function validLink(v: unknown): v is ReviewLink {
 export function validStatus(v: unknown): v is ReviewStatus {
   return object(v) && typeof v.revision === "string" &&
     typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) &&
-    typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) &&
+    typeof v.ci === "string" && ["pending", "manual", "passed", "failed", "unknown"].includes(v.ci) &&
     (v.hasIssues === undefined || typeof v.hasIssues === "boolean") &&
     (v.hasConflicts === undefined || typeof v.hasConflicts === "boolean") &&
     (v.draft === undefined || typeof v.draft === "boolean") &&
