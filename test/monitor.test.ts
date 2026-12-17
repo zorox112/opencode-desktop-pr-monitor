@@ -194,6 +194,35 @@ test("same visible status: no repeated history, logs or model on push, rerun, re
   assert.equal(f.prompts.length, 3)
 })
 
+test("a conflict masks CI changes across reloads until resolved, without fetching hidden failure logs", async t => {
+  const f = fixture()
+  Object.assign(f.status, { ci: "failed", hasConflicts: true })
+  let service = f.make()
+  t.after(() => service.dispose())
+  const row = () => service.sync(view).chats[0].rows[0]
+  await service.observe(published("parent", true))
+  await setImmediate()
+  assert.equal(row().state, "conflict")
+  assert.match(f.prompts[0], /"hasConflicts":true/)
+  f.completions.shift()!("Resolve the conflict.")
+  await setImmediate()
+  await service.dispose()
+  f.status.ci = "pending"
+  service = f.make()
+  await service.restore()
+  assert.equal(row().state, "conflict")
+  await setImmediate()
+  assert.deepEqual(row().note, { phase: "ready", text: "Resolve the conflict." })
+  assert.equal(f.prompts.length, 1)
+  assert.deepEqual(f.evidence, [])
+  Object.assign(f.status, { ci: "failed", hasConflicts: false })
+  service.sync({ ...view, refresh: "parent" })
+  await setImmediate()
+  assert.equal(row().state, "bad")
+  assert.deepEqual(f.evidence, ["r1"])
+  assert.equal(f.prompts.length, 2)
+})
+
 test("approval changes trigger one comment per visible transition and survive a reload", async t => {
   const f = fixture()
   Object.assign(f.status, { ci: "passed", hasIssues: false, approved: false })

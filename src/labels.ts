@@ -14,7 +14,8 @@ export const en = {
   report: ({ chats, added, existing, closed, failed }: ScanResult) =>
     `Chats checked: ${chats} · PRs added: ${added} · Already tracked: ${existing} · Closed or merged: ${closed}` +
     (failed ? ` · Errors: ${failed}` : ""),
-  bad: "CI failed", issues: "Open issues", review: "Awaiting review", running: "CI running", unknown: "Unknown", ok: "All clear",
+  conflict: "Conflict", bad: "CI failed", issues: "Open issues", review: "Awaiting review",
+  running: "CI running", unknown: "Unknown", ok: "All clear",
 }
 export type Labels = typeof en
 export const ru: Labels = {
@@ -30,7 +31,8 @@ export const ru: Labels = {
   report: ({ chats, added, existing, closed, failed }) =>
     `Проверено чатов: ${chats} · Добавлено PR: ${added} · Уже отслеживаются: ${existing} · Закрыты или смёржены: ${closed}` +
     (failed ? ` · Ошибок: ${failed}` : ""),
-  bad: "CI упал", issues: "Есть ишью", review: "Ждёт код-ревью", running: "CI идёт", unknown: "Нет данных", ok: "Всё чисто",
+  conflict: "Конфликт", bad: "CI упал", issues: "Есть ишью", review: "Ждёт код-ревью",
+  running: "CI идёт", unknown: "Нет данных", ok: "Всё чисто",
 }
 
 export function counts(chat: Chat) {

@@ -18,7 +18,7 @@ const sha = /^[a-f\d]{40}$/
 const query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String,$reviewCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      number state title headRefOid headRefName
+      number state title headRefOid headRefName mergeable
       latestOpinionatedReviews(first:100,after:$reviewCursor){
         pageInfo{hasNextPage endCursor}
         nodes{state}
@@ -42,6 +42,7 @@ type Check = {
 }
 type Pull = {
   number: number; state: string; title: string; headRefOid: string; headRefName?: string
+  mergeable?: "CONFLICTING" | "MERGEABLE" | "UNKNOWN"
   latestOpinionatedReviews?: {
     nodes: { state: string }[]
     pageInfo: { hasNextPage: boolean; endCursor: string | null }
@@ -57,6 +58,9 @@ export function interpret(pull: Pull): ReviewStatus {
   const state = pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : pull.state === "OPEN" ? "open" : "unknown"
   const status: ReviewStatus = { state, title: pull.title, revision: pull.headRefOid, branch: pull.headRefName, ci: "unknown" }
   if (state !== "open") return status
+  // UNKNOWN means GitHub is still computing mergeability. Branch rules do not count.
+  if (pull.mergeable === "CONFLICTING") status.hasConflicts = true
+  else if (pull.mergeable === "MERGEABLE") status.hasConflicts = false
   // reviewDecision can be null when branch rules do not require approval.
   // Count each reviewer's latest verdict, not a superseded or dismissed approval.
   const reviews = pull.latestOpinionatedReviews
@@ -103,7 +107,7 @@ export function githubAdapter(request: Api = api): ReviewAdapter {
         const pull = page.data?.repository?.pullRequest
         if (!pull || String(pull.number) !== id || !sha.test(pull.headRefOid) || (head && head !== pull.headRefOid)) throw Error("Inconsistent GitHub response")
         const result = interpret(pull)
-        if (result.state !== "open" || result.hasIssues) return result
+        if (result.state !== "open" || result.hasConflicts || result.hasIssues) return result
         head = pull.headRefOid
         const info = pull.reviewThreads?.pageInfo
         if (info?.hasNextPage) {

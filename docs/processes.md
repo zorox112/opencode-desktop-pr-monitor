@@ -92,11 +92,14 @@ One visible window with the chat selected is enough for the faster schedule. Eac
 
 ## 05. How a PR gets its status
 
-GitHub provides check results and review threads. The server considers only checks for the **latest commit** by comparing its SHA to the PR head. No model is involved.
+**Merge conflicts** take precedence. GitHub confirms a conflict with `mergeable: CONFLICTING`. Otherwise the monitor checks the latest commit's CI and the PR's reviews.
 
 ```mermaid
 flowchart LR
-  A{"CI on current<br/>commit"} -->|Failure| R["CI failed"]
+  X{"Conflict?"} -->|Yes| H["Conflict"]
+  X -->|No| A{"CI on current<br/>commit"}
+  style H fill:#fce7f6,stroke:#ca4ba6,color:#911773
+  A -->|Failure| R["CI failed"]
   A -->|Pending| P["CI running"]
   A -->|No result| U["Unknown"]
   A -->|Success| B{"Unresolved<br/>threads?"}
@@ -202,7 +205,8 @@ With a compatible Session Tree installed, PR Monitor adds a badge to chats with 
 
 ```mermaid
 flowchart LR
-  A["CI failed"] --> B["Open issues"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  H["Conflict"] --> A["CI failed"] --> B["Open issues"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  style H fill:#fce7f6,stroke:#ca4ba6,color:#911773
   style W fill:#e0edff,stroke:#5486db,color:#2056a0
   style A fill:#ffe4e6,stroke:#e45c6a,color:#9f1239
   style B fill:#fff0c2,stroke:#d69b24,color:#854d0e
@@ -213,7 +217,7 @@ flowchart LR
 
 Read from left to right and take the first status present in the chat. When there are multiple PRs, the badge shows their total. Click the badge to open that chat's table without switching conversations.
 
-> **Example.** One red PR and four green PRs produce a red badge showing 5. The summary and table work independently of Session Tree.
+> **Example.** One PR has a merge conflict and another has failed CI. The badge shows a conflict and the number 2. After resolution it turns red if CI is still failing.
 
 <a id="close"></a>
 

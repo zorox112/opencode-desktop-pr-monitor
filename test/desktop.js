@@ -1,7 +1,7 @@
 // Minimal window host for the compiled plugin, using the SDK's own Solid context.
 import { createComponent, createEffect, createMemo, createRoot, createSignal, onCleanup } from "solid-js"
 import { insert } from "solid-js/web"
-import { createStore } from "solid-js/store"
+import { createStore, produce } from "solid-js/store"
 import { ComposerPill, Command, Slot, Style } from "@opencode/plugin/gui"
 import { PluginContext } from "../node_modules/@opencode/plugin/dist/gui/internal.js"
 const monitor = require("../dist/gui-experimental.cjs").default
@@ -17,8 +17,9 @@ const change = () => listeners.forEach(fn => fn({}))
 const titles = [
   "Refresh expired QR codes without starting a second payment when returning to the checkout screen from the banking app",
   "Support VoiceOver at checkout", "Save the receipt as PDF", "Keep the original payment ID on redirect", "Retry a failed request", "Update the SDK",
+  "Unify payment validation",
 ]
-const states = ["bad", "issues", "review", "ok", "running", "unknown"]
+const states = ["bad", "issues", "review", "ok", "running", "unknown", "conflict"]
 const rows = states.map((state, i) => ({
   key: `${i}`, scope: "example/payments", instance: "github.com", number: `#${148 - i}`,
   url: `https://github.com/example/payments/pull/${148 - i}`,
@@ -26,7 +27,7 @@ const rows = states.map((state, i) => ({
   note: state === "running" ? { phase: "processing" } : { phase: "ready", text: [
     "Проверь таймаут после обновления QR-кода.", "Осталось замечание к озвучиванию суммы.",
     "CI прошёл, осталось получить одобрение.", "Проверки прошли, PR одобрен.",
-    "", "Данных о проверках пока нет.",
+    "", "Данных о проверках пока нет.", "Разреши конфликт с целевой веткой.",
   ][i] },
 }))
 const chats = [
@@ -94,7 +95,7 @@ function mount(plugin) {
       signal: new AbortController().signal,
       stores: Object.fromEntries(Object.entries(plugin.stores).map(([name, schema]) => {
         const [value, set] = createStore(structuredClone(schema.initial))
-        return [name, { value, set }]
+        return [name, { value, set, ready: () => true, update: fn => set(produce(fn)) }]
       })),
       list(token) { return registered().filter(entry => entry.id === token.id).map(entry => entry.value) },
       add(token, value) {

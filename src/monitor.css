@@ -10,6 +10,7 @@
 }
 .prm svg { flex: none; }
 .prm [data-tone], .prm[data-tone] { --tone: var(--prm-mid); color: var(--tone); }
+.prm [data-tone="conflict"], .prm[data-tone="conflict"] { --tone: light-dark(#a11d83, #ff92da); }
 .prm [data-tone="bad"], .prm[data-tone="bad"] { --tone: var(--v2-state-fg-danger, light-dark(#c43239, #ff8785)); }
 .prm [data-tone="issues"], .prm[data-tone="issues"] { --tone: light-dark(#9e5e00, #ebbc69); }
 .prm [data-tone="review"], .prm[data-tone="review"] { --tone: light-dark(#205fbd, #8cbcff); }
@@ -36,6 +37,10 @@ button[data-slot="session-plugin-pill"]:has(> .prm-pill) > :not(.prm-pill) { dis
 .prm-pill { display: block; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .prm-metrics { font-size: 12px; line-height: 16px; font-weight: 530; gap: 7px; white-space: nowrap; }
 .prm-metrics > span { gap: 3px; }
+@media (max-width: 370px) {
+  .prm-metrics { gap: 4px; }
+  .prm-metrics > span { gap: 2px; }
+}
 .prm-metrics > svg { color: var(--prm-mid); }
 .prm-divider { height: 13px; border-left: 1px solid var(--prm-line); }
 .ocft-extras button.prm-badge {

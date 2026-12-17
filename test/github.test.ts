@@ -98,6 +98,32 @@ test("one outcome, current commit only; unresolved review threads can be on a la
   assert.equal(state(),null)
 })
 
+test("only confirmed GitHub merge conflicts override CI and review, never closure", async () => {
+  const checks = { state: "FAILURE", contexts: { nodes: [] } }
+  const pull = {
+    state: "OPEN", number: 42, title: "Pay", headRefOid: head, mergeable: "CONFLICTING" as const,
+    commits: { nodes: [{ commit: { oid: head, statusCheckRollup: checks } }] },
+    reviewThreads: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more" } },
+  }
+  let calls = 0
+  const adapter = githubAdapter(async () => {
+    calls++
+    return { data: { repository: { pullRequest: pull } } }
+  })
+  const status = await adapter.status(ref, signal)
+  assert.equal(calls, 1)
+  assert.equal(status.ci, "failed")
+  assert.equal(reviewState(status), "conflict")
+  assert.equal(reviewState(interpret({ ...pull, mergeable: "UNKNOWN" })), "bad")
+  assert.equal(reviewState(interpret({ ...pull, mergeable: "MERGEABLE" })), "bad")
+  assert.equal(reviewState(interpret({ ...pull, commits: { nodes: [] } })), "conflict")
+  for (const state of ["merged", "closed"] as const) assert.equal(reviewState({ ...status, state }), null)
+  for (const ci of ["pending", "passed"] as const) {
+    assert.equal(reviewState({ ...status, ci, hasIssues: true }), "conflict")
+    assert.equal(reviewState({ ...status, ci, hasIssues: false, approved: true }), "conflict")
+  }
+})
+
 test("passing CI waits for a current approval unless there are unresolved threads", async () => {
   const checks = { state: "SUCCESS", contexts: { nodes: [{ id: "ci", state: "SUCCESS" }] } }
   const reviews = { nodes: [] as { state: string }[], pageInfo: { hasNextPage: false, endCursor: "more" } }
