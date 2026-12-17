@@ -17,9 +17,9 @@ const change = () => listeners.forEach(fn => fn({}))
 const titles = [
   "Refresh expired QR codes without starting a second payment when returning to the checkout screen from the banking app",
   "Support VoiceOver at checkout", "Save the receipt as PDF", "Keep the original payment ID on redirect", "Retry a failed request", "Update the SDK",
-  "Unify payment validation", "Preview a refund before confirming",
+  "Unify payment validation", "Preview a refund before confirming", "Deploy checkout to staging",
 ]
-const states = ["bad", "issues", "review", "ok", "running", "unknown", "conflict", "draft"]
+const states = ["bad", "issues", "review", "ok", "running", "unknown", "conflict", "draft", "manual"]
 const rows = states.map((state, i) => ({
   key: `${i}`, scope: "example/payments", instance: "github.com", number: `#${148 - i}`,
   url: `https://github.com/example/payments/pull/${148 - i}`,
@@ -28,9 +28,10 @@ const rows = states.map((state, i) => ({
     "Проверь таймаут после обновления QR-кода.", "Осталось замечание к озвучиванию суммы.",
     "CI прошёл, осталось получить одобрение.", "Проверки прошли, PR одобрен.",
     "", "Данных о проверках пока нет.", "Разреши конфликт с целевой веткой.",
-    "Предпросмотр возврата пока в черновике.",
+    "Предпросмотр возврата пока в черновике.", "Запусти обязательный шаг CI вручную.",
   ][i] },
 }))
+Object.assign(rows.at(-1), { instance: "gitlab.example", number: "!140", url: "https://gitlab.example/example/payments/-/merge_requests/140" })
 const chats = [
   { id: "main", rows, refreshing: false, next: Date.now() + 30_000 },
   { id: "fork", rows: [{ ...rows[2], number: "#29", url: "https://github.com/example/payments/pull/29",

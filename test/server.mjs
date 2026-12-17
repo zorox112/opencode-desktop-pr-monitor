@@ -193,6 +193,16 @@ try {
   status("SUCCESS", { draft: false })
   await expect(1, "review", parent.id)
   assert.equal(comments.length, 9)
+  status("MANUAL", { draft: true, hasIssues: true })
+  await expect(1, "manual", parent.id)
+  assert.match(JSON.stringify(comments.at(-1).messages), /ручного действия/)
+  assert.doesNotMatch(JSON.stringify(comments.at(-1).messages), /Use a receipt|Checkout timeout/)
+  await client.location.reload({})
+  await expect(1, "manual")
+  assert.equal(comments.length, 10)
+  status("RUNNING")
+  await expect(1, "running", parent.id)
+  assert.equal(comments.length, 11)
   for (const call of comments) {
     assert.equal(call.tools?.length ?? 0, 0)
     assert.doesNotMatch(JSON.stringify(call.messages), /Private conversation marker/)
@@ -240,7 +250,7 @@ try {
   assert.deepEqual(await scan(), { ...first, added: 0, existing: 3 })
   const deadline = Date.now() + 7000
   while (Date.now() < deadline && (await sync()).chats.some(c => c.rows[0].note.phase !== "ready")) await delay(50)
-  assert.equal(comments.length, 12)
+  assert.equal(comments.length, 14)
   for (const id of ["CR-92", "CR-93", "CR-95"]) {
     assert.equal(comments.filter(c => JSON.stringify(c.messages).includes(`Original task for ${id}`)).length, 1)
   }
@@ -254,7 +264,7 @@ try {
     }
   }
   assert.deepEqual(await rows(), expected)
-  assert.equal(comments.length, 12)
+  assert.equal(comments.length, 14)
   console.log("PASS /pr-init: private adapter, nested forks, archived parent, repeat scan, cached comments and unchanged histories")
 } finally {
   clearTimeout(timeout)

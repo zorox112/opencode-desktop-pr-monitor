@@ -84,7 +84,9 @@ export default Plugin.define({
       return <span class="prm prm-metrics">
         <Icon name="pr" size={14} />{props.chat.rows.length} PR<span class="prm-divider" />
         <For each={counts(props.chat)}>{item => (
-          <span data-tone={item.state} title={labels()[item.state]}><Icon name={item.state} size={14} />{item.count}</span>
+          <span data-tone={item.state} title={item.state === "manual" ? labels().manualHint : labels()[item.state]}>
+            <Icon name={item.state} size={14} />{item.count}
+          </span>
         )}</For>
         <Icon size={12} name={props.chat.refreshing ? "spin" : header() !== props.expanded ? "down" : "up"} spin={props.chat.refreshing} />
       </span>
@@ -95,15 +97,19 @@ export default Plugin.define({
         const chat = () => data.get(props.server, props.sessionID)
         const expanded = () => opened()?.kind === "tree" && opened()?.sessionID === props.sessionID && opened()?.server === props.server
         onCleanup(() => { if (expanded()) close() })
+        const tone = createMemo(() => {
+          const current = chat()
+          return current && counts(current)[0]?.state
+        })
         return <Show when={chat()}>{item => (
           <button type="button" class="prm prm-badge" title={summary(item(), labels())}
             aria-label={`${props.title} · ${summary(item(), labels())}`} aria-expanded={expanded()} aria-haspopup="dialog"
-            data-tone={counts(item())[0]?.state}
+            data-tone={tone()}
             onClick={event => {
               event.stopPropagation()
               toggle({ kind: "tree", element: event.currentTarget, server: props.server, sessionID: props.sessionID, title: props.title })
             }}>
-            <Icon name="pr" size={14} />{item().rows.length > 1 ? item().rows.length : ""}
+            <Icon name={tone() === "manual" ? "manual" : "pr"} size={14} />{item().rows.length > 1 ? item().rows.length : ""}
           </button>
         )}</Show>
       }),

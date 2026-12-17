@@ -92,14 +92,16 @@ One visible window with the chat selected is enough for the faster schedule. Eac
 
 ## 05. How a PR gets its status
 
-For an open PR, check for a **merge conflict** (`mergeable: CONFLICTING`), failed CI on the latest commit and unresolved review threads after passing CI, in that order.
+For an open PR, check for a **merge conflict** (`mergeable: CONFLICTING`), failed CI, a required manual CI step (`ci: "manual"`) and unresolved review threads after passing CI, in that order.
 
 ```mermaid
 flowchart LR
   A{"First match<br/>by priority"} -->|1| H["Conflict"]
   A -->|2| R["CI failed"]
-  A -->|3| Y["Open issues"]
-  A -->|4| T["Draft"]
+  A -->|3| M["Action required"]
+  A -->|4| Y["Open issues"]
+  A -->|5| T["Draft"]
+  style M fill:#fef9c3,stroke:#ca9a04,color:#765800
   A -->|No match| B{"CI and threads"}
   style H fill:#fce7f6,stroke:#ca4ba6,color:#911773
   style T fill:#ffeadb,stroke:#eb813b,color:#a23c04
@@ -205,7 +207,8 @@ With a compatible Session Tree installed, PR Monitor adds a badge to chats with 
 
 ```mermaid
 flowchart LR
-  H["Conflict"] --> A["CI failed"] --> B["Open issues"] --> T["Draft"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  H["Conflict"] --> A["CI failed"] --> M["Action required"] --> B["Open issues"] --> T["Draft"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  style M fill:#fef9c3,stroke:#ca9a04,color:#765800
   style T fill:#ffeadb,stroke:#eb813b,color:#a23c04
   style H fill:#fce7f6,stroke:#ca4ba6,color:#911773
   style W fill:#e0edff,stroke:#5486db,color:#2056a0

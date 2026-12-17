@@ -11,6 +11,7 @@ export function reviewState(status: ReviewStatus) {
   if (status.state !== "open") return "unknown"
   if (status.hasConflicts) return "conflict"
   if (status.ci === "failed") return "bad"
+  if (status.ci === "manual") return "manual"
   if (status.ci === "passed" && status.hasIssues) return "issues"
   if (status.draft) return "draft"
   if (status.ci === "pending") return "running"
@@ -41,6 +42,7 @@ export async function generateComment(ctx: Context, model: Model, language: stri
       model,
       prompt: `Напиши короткий комментарий к текущему статусу PR ${language === "ru" ? "на русском" : "на английском"}, одной строкой до 90 символов. ` +
         (visible === "conflict" ? "Скажи, что нужно разрешить конфликт с целевой веткой. Не придумывай имена файлов. " :
+          visible === "manual" ? "Скажи, что CI ждёт ручного действия. Не придумывай название задачи или причину блокировки. " :
           visible === "draft" ? "Скажи, что PR пока черновик. Не проси одобрения и не делай выводов о CI. " :
           "При сбое укажи, что проверить по логу. Если CI идёт, не предсказывай результат. " +
           "После успешного CI учти открытые замечания. Если замечаний нет и approved=false, скажи, что PR ждёт одобрения. ") +

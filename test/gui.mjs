@@ -51,6 +51,7 @@ try {
   const links = dialog.getByRole("link")
   const opened = () => page.evaluate(() => fixture.opened)
   const url = id => `https://github.com/example/payments/pull/${id}`
+  const mr = "https://gitlab.example/example/payments/-/merge_requests/140"
   const tooltip = page.locator(".prm-tooltip")
   const frame = () => page.evaluate(() => [
     document.querySelector("form").getBoundingClientRect().toJSON(),
@@ -60,7 +61,8 @@ try {
   await page.waitForSelector(".prm-pill")
   assert.equal((await pill.boundingBox()).height, 28)
   assert.deepEqual(await pill.locator("[data-tone]").evaluateAll(items => items.map(el => el.dataset.tone)),
-    ["conflict", "bad", "issues", "draft", "review", "running", "unknown", "ok"])
+    ["conflict", "bad", "manual", "issues", "draft", "review", "running", "unknown", "ok"])
+  assert.match(await pill.locator('[data-tone="manual"]').getAttribute("title"), /требуется ручное действие/)
   assert.equal(await pill.locator("[data-tone]").first().getAttribute("title"), "Конфликт")
   if (tree) {
     const main = page.locator(".prm-badge[aria-label^=QR]")
@@ -72,12 +74,13 @@ try {
   const initial = await frame()
   await pill.click()
   await dialog.waitFor()
-  assert.equal(await dialog.locator("tbody tr").count(), 8)
+  assert.equal(await dialog.locator("tbody tr").count(), 9)
+  assert.equal(await dialog.locator('[data-tone="manual"]').innerText(), "Нужно действие")
   assert.equal(await dialog.locator('[data-tone="draft"]').innerText(), "Черновик")
   assert.equal(await dialog.locator('[data-tone="conflict"]').innerText(), "Конфликт")
   assert.match(await dialog.innerText(), /Ждёт код-ревью/)
   assert.match(await dialog.innerText(), /Агент обрабатывает/)
-  assert.deepEqual(await links.evaluateAll(items => items.map(a => a.href)), [148, 147, 146, 145, 144, 143, 142, 141].map(url))
+  assert.deepEqual(await links.evaluateAll(items => items.map(a => a.href)), [...[148, 147, 146, 145, 144, 143, 142, 141].map(url), mr])
   await links.nth(1).click()
   assert.deepEqual(await opened(), [url(147)])
   assert.deepEqual(await frame(), initial)
@@ -122,7 +125,7 @@ try {
           fixture.setLocale("en")
           const notes = ["Check the timeout after refreshing the QR code.", "One question about how the total is announced.",
             "CI passed. Waiting for approval.", "All checks passed and the PR is approved.", "", "No check results yet.",
-            "Resolve the conflict with the target branch.", "The refund preview is still a draft."]
+            "Resolve the conflict with the target branch.", "The refund preview is still a draft.", "Run the required CI step manually."]
           fixture.chats[0].rows.forEach((row, i) => { if (notes[i]) row.note.text = notes[i] })
           fixture.change()
         })
@@ -144,16 +147,21 @@ try {
   assert.equal(await page.evaluate(() => fixture.calls.at(-1).refresh), "main")
   await page.evaluate(() => { fixture.chats[0].refreshing = false; fixture.chats[0].rows.shift(); fixture.change() })
   await page.waitForSelector('.prm-dialog[aria-busy="false"]')
-  assert.equal(await dialog.locator("tbody tr").count(), 7)
+  assert.equal(await dialog.locator("tbody tr").count(), 8)
   assert.deepEqual(await frame(), initial)
   await page.keyboard.press("Escape")
   if (tree) {
     const badge = page.locator(".prm-badge[aria-label^=Cancellation]")
     await badge.waitFor()
     assert.equal(await badge.getAttribute("data-tone"), "review")
-    await page.evaluate(() => { fixture.chats[1].rows.push(fixture.chats[0].rows.at(-1)); fixture.change() })
+    await page.evaluate(() => { fixture.chats[1].rows.push(fixture.chats[0].rows.at(-2)); fixture.change() })
     await page.waitForSelector('.prm-badge[data-tone="draft"]')
     assert.equal(await badge.innerText(), "2")
+    const prIcon = await badge.locator("path").getAttribute("d")
+    await page.evaluate(() => { fixture.chats[1].rows[1] = fixture.chats[0].rows.at(-1); fixture.change() })
+    await page.waitForSelector('.prm-badge[data-tone="manual"]')
+    assert.notEqual(await badge.locator("path").getAttribute("d"), prIcon)
+    assert.match(await badge.getAttribute("title"), /Нужно действие: 1/)
     await page.evaluate(() => { fixture.chats[1].rows.pop(); fixture.change() })
     await page.waitForSelector('.prm-badge[data-tone="review"]')
     assert.equal(await page.locator(".ocft-chat").count(), 3)
@@ -185,6 +193,7 @@ try {
   assert.match(await dialog.innerText(), /Awaiting review/)
   assert.match(await dialog.innerText(), /Conflict/)
   assert.equal(await dialog.locator('[data-tone="draft"]').innerText(), "Draft")
+  assert.equal(await dialog.locator('[data-tone="manual"]').innerText(), "Action required")
   await links.first().click()
   assert.equal((await opened()).at(-1), url(147))
   await page.evaluate(() => {
@@ -195,8 +204,8 @@ try {
     Object.assign(rows[3], { instance: "private", url: "https://review.example/CR-9" })
     fixture.change()
   })
-  await page.waitForFunction(() => document.querySelectorAll("a.prm-ref").length === 5)
-  assert.deepEqual(await links.evaluateAll(items => items.map(a => a.href)), [url(147), "https://review.example/CR-9", url(143), url(142), url(141)])
+  await page.waitForFunction(() => document.querySelectorAll("a.prm-ref").length === 6)
+  assert.deepEqual(await links.evaluateAll(items => items.map(a => a.href)), [url(147), "https://review.example/CR-9", url(143), url(142), url(141), mr])
   assert.match(await dialog.innerText(), /#146/)
   await page.evaluate(() => fixture.select("empty"))
   await dialog.waitFor({ state: "hidden" })

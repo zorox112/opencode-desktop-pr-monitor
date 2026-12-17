@@ -98,7 +98,7 @@ export function Popover(props: { anchor: Anchor; chat: Chat; labels: Labels; ope
     const available = side ? innerHeight : above ? anchor.top : innerHeight - anchor.bottom
     box.style.width = `${width}px`
     box.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, x))}px`
-    box.style.maxHeight = `${Math.min(600, innerHeight - 16, Math.max(130, available - 16))}px`
+    box.style.maxHeight = `${Math.min(640, innerHeight - 16, Math.max(130, available - 16))}px`
     const height = box.getBoundingClientRect().height
     const y = side ? anchor.top - 10 : above ? anchor.top - height - 8 : anchor.bottom + 8
     box.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, y))}px`
@@ -178,7 +178,8 @@ export function Popover(props: { anchor: Anchor; chat: Chat; labels: Labels; ope
                     <Note row={item()} labels={props.labels} />
                   </td>
                   <td>
-                    <span class="prm-state" data-tone={item().state} title={item().stale ? props.labels.stale : undefined}>
+                    <span class="prm-state" data-tone={item().state}
+                      title={item().stale ? props.labels.stale : item().state === "manual" ? props.labels.manualHint : undefined}>
                       <Icon name={item().state} />{props.labels[item().state]}{item().stale ? " ⚠" : ""}
                     </span>
                   </td>
