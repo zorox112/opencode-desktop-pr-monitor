@@ -12,7 +12,7 @@ See only pull requests **created in this chat**, their CI status, unresolved rev
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dark-en.png">
-  <img src="docs/light-en.png" width="732" alt="Seven PR statuses including a merge conflict with the target branch.">
+  <img src="docs/light-en.png" width="732" alt="Eight PR statuses including Draft and Conflict.">
 </picture>
 
 </div>
@@ -36,11 +36,15 @@ Ask the agent to create a PR. A compact summary appears above the composer when 
 | ⚠️ Conflict | A confirmed merge conflict with the target branch takes priority over every other status, including failed CI. |
 | 🔴 CI failed | A check failed on the current revision. |
 | 🟡 Open issues | CI passed, but at least one review thread is unresolved. |
+| 🟠 Draft | The author hasn't marked the PR ready for review. Draft takes precedence over pending or missing CI results. |
 | 🔵 Awaiting review | CI passed, all threads are resolved and there is no current approval. |
+| ⚪ CI running | Checks are pending. |
+| ⚪ Unknown | The result is incomplete. A warning marks a cached status after a connection error. |
 | 🟢 All clear | CI passed, all threads are resolved and at least one current approval exists. |
-| ⚪ CI running / Unknown | Checks are pending, or the result is incomplete. A warning marks a cached status after a connection error. |
 
-The tree badge uses the first status in this table present in the chat. Only GitHub's `mergeable: CONFLICTING` signals a conflict. Pending calculations and branch restrictions do not count. Once resolved, CI and each reviewer's latest verdict determine the status. A comment alone is not an approval.
+The tree badge uses the first status in this table present in the chat. The monitor reads GitHub's `isDraft` on every refresh, so marking a PR ready or converting it back to draft requires no new commit. Conflicts, failed CI and unresolved threads after passing CI take precedence over Draft.
+
+Only GitHub's `mergeable: CONFLICTING` signals a conflict. Pending calculations and branch restrictions do not count. Approvals are based on each reviewer's latest verdict. A comment alone is not an approval.
 
 The active chat refreshes every **30 seconds**; other chats refresh every **5 minutes**. Opening a chat shows cached data and requests a fresh status. Merged and closed PRs disappear from the table and polling stops.
 
@@ -102,6 +106,8 @@ The built-in GitHub adapter stays active alongside your file. For multiple adapt
 During `/pr-init` the server calls the same `receipt` method on stored results of tools listed in `createTool`. For `shell`, `result.output` contains `exitCode` and `output`. Other tools provide `result.content` and `result.metadata`. If the stored result cannot confirm creation, the monitor skips it.
 
 To support **Conflict**, return `hasConflicts: true` from `status()` for a confirmed merge conflict or `false` if the branches merge cleanly. Omit the field when unknown.
+
+To support **Draft**, return `draft: true` from `status()` for a draft or `false` for a ready PR. GitLab's REST API exposes `draft` on merge requests. Omit the field for services without drafts.
 
 To support **Awaiting review**, return `approved` from `status()`: `false` for no current approvals or `true` for at least one. Omit the field to skip the approval check.
 

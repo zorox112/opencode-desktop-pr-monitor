@@ -92,23 +92,23 @@ One visible window with the chat selected is enough for the faster schedule. Eac
 
 ## 05. How a PR gets its status
 
-**Merge conflicts** take precedence. GitHub confirms a conflict with `mergeable: CONFLICTING`. Otherwise the monitor checks the latest commit's CI and the PR's reviews.
+For an open PR, check for a **merge conflict** (`mergeable: CONFLICTING`), failed CI on the latest commit and unresolved review threads after passing CI, in that order.
 
 ```mermaid
 flowchart LR
-  X{"Conflict?"} -->|Yes| H["Conflict"]
-  X -->|No| A{"CI on current<br/>commit"}
+  A{"First match<br/>by priority"} -->|1| H["Conflict"]
+  A -->|2| R["CI failed"]
+  A -->|3| Y["Open issues"]
+  A -->|4| T["Draft"]
+  A -->|No match| B{"CI and threads"}
   style H fill:#fce7f6,stroke:#ca4ba6,color:#911773
-  A -->|Failure| R["CI failed"]
-  A -->|Pending| P["CI running"]
-  A -->|No result| U["Unknown"]
-  A -->|Success| B{"Unresolved<br/>threads?"}
-  B -->|Yes| Y["Open issues"]
-  B -->|No| C{"Any<br/>approval?"}
+  style T fill:#ffeadb,stroke:#eb813b,color:#a23c04
+  B -->|Pending CI| P["CI running"]
+  B -->|CI passed, no issues| C{"Any<br/>approval?"}
   C -->|Yes| G["All clear"]
   C -->|No| W["Awaiting review"]
   style W fill:#e0edff,stroke:#5486db,color:#2056a0
-  B -->|Missing data| U
+  B -->|Missing data| U["Unknown"]
   style R fill:#ffe4e6,stroke:#e45c6a,color:#9f1239
   style Y fill:#fff0c2,stroke:#d69b24,color:#854d0e
   style G fill:#d1fae5,stroke:#29a675,color:#065f46
@@ -116,7 +116,7 @@ flowchart LR
   style U fill:#e8edf5,stroke:#94a3b8,color:#334155
 ```
 
-With passing CI, one unresolved thread is enough for yellow. If all threads are resolved, the monitor checks each reviewer's latest verdict. The indicator stays blue until there is a current approval. Missing CI results give a neutral indicator.
+Next check **Draft** (`isDraft` on GitHub, `draft` in adapters). While Draft is visible, approval changes and a transition from pending to passing CI without issues do not trigger generation. Marking the PR ready takes effect on the next refresh.
 
 > **Green on GitHub** means CI passed, all threads are resolved and at least one reviewer approved. Merging may require additional approvals.
 
@@ -205,7 +205,8 @@ With a compatible Session Tree installed, PR Monitor adds a badge to chats with 
 
 ```mermaid
 flowchart LR
-  H["Conflict"] --> A["CI failed"] --> B["Open issues"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  H["Conflict"] --> A["CI failed"] --> B["Open issues"] --> T["Draft"] --> W["Awaiting review"] --> C["CI running"] --> D["Unknown"] --> E["All clear"]
+  style T fill:#ffeadb,stroke:#eb813b,color:#a23c04
   style H fill:#fce7f6,stroke:#ca4ba6,color:#911773
   style W fill:#e0edff,stroke:#5486db,color:#2056a0
   style A fill:#ffe4e6,stroke:#e45c6a,color:#9f1239

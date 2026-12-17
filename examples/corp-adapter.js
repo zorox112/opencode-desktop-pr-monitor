@@ -36,6 +36,8 @@ export default {
       // Только подтверждённый конфликт с целевой веткой, не запрет слияния по правилам.
       hasConflicts: typeof r.hasConflicts === "boolean" ? r.hasConflicts : undefined,
       hasIssues: typeof r.hasIssues === "boolean" ? r.hasIssues : undefined,
+      // GitLab REST: r.draft; GitHub GraphQL: r.isDraft.
+      draft: typeof r.draft === "boolean" ? r.draft : undefined,
       // Есть хотя бы один действующий апрув. Если СКВ не даёт этих данных, поле можно убрать.
       approved: typeof r.approved === "boolean" ? r.approved : undefined,
       issueSummary: text(r.issueSummary) ? r.issueSummary : undefined,
