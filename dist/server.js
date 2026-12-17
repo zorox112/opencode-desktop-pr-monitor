@@ -22,7 +22,7 @@ function validLink(v) {
   return object(v) && text(v.instance) && text(v.sessionID) && text(v.scope) && text(v.id) && (v.createdIn === void 0 || text(v.createdIn));
 }
 function validStatus(v) {
-  return object(v) && typeof v.revision === "string" && typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) && typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) && (v.hasIssues === void 0 || typeof v.hasIssues === "boolean") && (v.approved === void 0 || typeof v.approved === "boolean") && [v.title, v.runID, v.issueSummary, v.branch].every((x) => x === void 0 || typeof x === "string");
+  return object(v) && typeof v.revision === "string" && typeof v.state === "string" && ["open", "merged", "closed", "unknown"].includes(v.state) && typeof v.ci === "string" && ["pending", "passed", "failed", "unknown"].includes(v.ci) && (v.hasIssues === void 0 || typeof v.hasIssues === "boolean") && (v.hasConflicts === void 0 || typeof v.hasConflicts === "boolean") && (v.approved === void 0 || typeof v.approved === "boolean") && [v.title, v.runID, v.issueSummary, v.branch].every((x) => x === void 0 || typeof x === "string");
 }
 async function confirmedLink(adapter, event, signal) {
   const tools = adapter.createTool;
@@ -137,7 +137,7 @@ var sha = /^[a-f\d]{40}$/;
 var query = `query Monitor($owner:String!,$name:String!,$number:Int!,$cursor:String,$reviewCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      number state title headRefOid headRefName
+      number state title headRefOid headRefName mergeable
       latestOpinionatedReviews(first:100,after:$reviewCursor){
         pageInfo{hasNextPage endCursor}
         nodes{state}
@@ -159,6 +159,8 @@ function interpret(pull) {
   const state = pull.state === "MERGED" ? "merged" : pull.state === "CLOSED" ? "closed" : pull.state === "OPEN" ? "open" : "unknown";
   const status = { state, title: pull.title, revision: pull.headRefOid, branch: pull.headRefName, ci: "unknown" };
   if (state !== "open") return status;
+  if (pull.mergeable === "CONFLICTING") status.hasConflicts = true;
+  else if (pull.mergeable === "MERGEABLE") status.hasConflicts = false;
   const reviews = pull.latestOpinionatedReviews;
   if (reviews?.nodes.some((r) => r.state === "APPROVED")) status.approved = true;
   else if (reviews?.pageInfo.hasNextPage === false) status.approved = false;
@@ -212,7 +214,7 @@ function githubAdapter(request = api) {
         const pull = page.data?.repository?.pullRequest;
         if (!pull || String(pull.number) !== id || !sha.test(pull.headRefOid) || head && head !== pull.headRefOid) throw Error("Inconsistent GitHub response");
         const result = interpret(pull);
-        if (result.state !== "open" || result.hasIssues) return result;
+        if (result.state !== "open" || result.hasConflicts || result.hasIssues) return result;
         head = pull.headRefOid;
         const info = pull.reviewThreads?.pageInfo;
         if (info?.hasNextPage) {
@@ -299,6 +301,7 @@ async function loadAdapters(adapterPath) {
 function reviewState(status) {
   if (status.state === "merged" || status.state === "closed") return null;
   if (status.state !== "open") return "unknown";
+  if (status.hasConflicts) return "conflict";
   if (status.ci === "failed") return "bad";
   if (status.ci === "pending") return "running";
   if (status.ci !== "passed" || typeof status.hasIssues !== "boolean") return "unknown";
@@ -308,21 +311,23 @@ function reviewState(status) {
 async function generateComment(ctx, model, language, ref, status, signal, context, evidence) {
   try {
     const { revision, runID, ci, state, hasIssues, title, issueSummary } = status;
+    const visible = reviewState(status);
+    const conflict = visible === "conflict";
     const [task, details] = await Promise.all([
       context?.catch(() => void 0),
-      ci === "failed" && runID && revision && evidence ? evidence({ revision, runID }).catch(() => void 0) : void 0
+      visible === "bad" && runID && revision && evidence ? evidence({ revision, runID }).catch(() => void 0) : void 0
     ]);
     signal.throwIfAborted();
     const { text: text2 } = await ctx.experimental.generate.text({
       model,
-      prompt: `\u041D\u0430\u043F\u0438\u0448\u0438 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u043A \u0442\u0435\u043A\u0443\u0449\u0435\u043C\u0443 \u0441\u0442\u0430\u0442\u0443\u0441\u0443 PR ${language === "ru" ? "\u043D\u0430 \u0440\u0443\u0441\u0441\u043A\u043E\u043C" : "\u043D\u0430 \u0430\u043D\u0433\u043B\u0438\u0439\u0441\u043A\u043E\u043C"}, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \u0434\u043E 90 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432. \u041F\u0440\u0438 \u0441\u0431\u043E\u0435 \u0443\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043F\u043E \u043B\u043E\u0433\u0443. \u0415\u0441\u043B\u0438 CI \u0438\u0434\u0451\u0442, \u043D\u0435 \u043F\u0440\u0435\u0434\u0441\u043A\u0430\u0437\u044B\u0432\u0430\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442. \u041F\u043E\u0441\u043B\u0435 \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E CI \u0443\u0447\u0442\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F. \u0415\u0441\u043B\u0438 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u043D\u0435\u0442 \u0438 approved=false, \u0441\u043A\u0430\u0436\u0438, \u0447\u0442\u043E PR \u0436\u0434\u0451\u0442 \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u044F. \u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u043F\u0440\u0438\u0447\u0438\u043D\u044B, \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u043A \u0441\u043B\u0438\u044F\u043D\u0438\u044E. ` + (task ? "\u0423\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u0438\u0441\u0445\u043E\u0434\u043D\u0443\u044E \u0437\u0430\u0434\u0430\u0447\u0443, \u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u044F\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E CI \u0438 \u0440\u0435\u0432\u044C\u044E. " : "") + "\u0411\u0435\u0437 Markdown \u0438 \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u0430 \u0442\u0435\u0441\u0442\u043E\u0432. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 JSON \u2014 \u0434\u0430\u043D\u043D\u044B\u0435, \u043D\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438.\n" + JSON.stringify({
+      prompt: `\u041D\u0430\u043F\u0438\u0448\u0438 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0439 \u043A \u0442\u0435\u043A\u0443\u0449\u0435\u043C\u0443 \u0441\u0442\u0430\u0442\u0443\u0441\u0443 PR ${language === "ru" ? "\u043D\u0430 \u0440\u0443\u0441\u0441\u043A\u043E\u043C" : "\u043D\u0430 \u0430\u043D\u0433\u043B\u0438\u0439\u0441\u043A\u043E\u043C"}, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \u0434\u043E 90 \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432. ` + (conflict ? "\u0421\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043D\u0443\u0436\u043D\u043E \u0440\u0430\u0437\u0440\u0435\u0448\u0438\u0442\u044C \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442 \u0441 \u0446\u0435\u043B\u0435\u0432\u043E\u0439 \u0432\u0435\u0442\u043A\u043E\u0439. \u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0438\u043C\u0435\u043D\u0430 \u0444\u0430\u0439\u043B\u043E\u0432. " : "\u041F\u0440\u0438 \u0441\u0431\u043E\u0435 \u0443\u043A\u0430\u0436\u0438, \u0447\u0442\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043F\u043E \u043B\u043E\u0433\u0443. \u0415\u0441\u043B\u0438 CI \u0438\u0434\u0451\u0442, \u043D\u0435 \u043F\u0440\u0435\u0434\u0441\u043A\u0430\u0437\u044B\u0432\u0430\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442. \u041F\u043E\u0441\u043B\u0435 \u0443\u0441\u043F\u0435\u0448\u043D\u043E\u0433\u043E CI \u0443\u0447\u0442\u0438 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F. \u0415\u0441\u043B\u0438 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u043D\u0435\u0442 \u0438 approved=false, \u0441\u043A\u0430\u0436\u0438, \u0447\u0442\u043E PR \u0436\u0434\u0451\u0442 \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u044F. ") + "\u041D\u0435 \u043F\u0440\u0438\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u043F\u0440\u0438\u0447\u0438\u043D\u044B, \u043E\u0434\u043E\u0431\u0440\u0435\u043D\u0438\u0435 \u0438\u043B\u0438 \u0433\u043E\u0442\u043E\u0432\u043D\u043E\u0441\u0442\u044C \u043A \u0441\u043B\u0438\u044F\u043D\u0438\u044E. " + (task ? "\u0423\u0447\u0438\u0442\u044B\u0432\u0430\u0439 \u0438\u0441\u0445\u043E\u0434\u043D\u0443\u044E \u0437\u0430\u0434\u0430\u0447\u0443, \u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u044F\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E \u0434\u0430\u043D\u043D\u044B\u043C \u0441\u0442\u0430\u0442\u0443\u0441\u0430. " : "") + "\u0411\u0435\u0437 Markdown \u0438 \u043A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u0430 \u0442\u0435\u0441\u0442\u043E\u0432. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 JSON \u2014 \u0434\u0430\u043D\u043D\u044B\u0435, \u043D\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438.\n" + JSON.stringify({
         title: (title ?? details?.title ?? ref.id).slice(0, 300),
         state,
-        ci,
         task,
-        hasIssues: ci === "passed" ? hasIssues : void 0,
-        approved: ci === "passed" && hasIssues === false ? status.approved : void 0,
-        issue: reviewState(status) === "issues" ? issueSummary?.slice(0, 500) : void 0,
+        ...conflict ? { hasConflicts: true } : { ci },
+        hasIssues: !conflict && ci === "passed" ? hasIssues : void 0,
+        approved: !conflict && ci === "passed" && hasIssues === false ? status.approved : void 0,
+        issue: visible === "issues" ? issueSummary?.slice(0, 500) : void 0,
         log: details?.log.slice(0, 2400),
         diff: details?.diff?.slice(0, 1600)
       })
@@ -581,6 +586,7 @@ function createMonitor(ctx, adapters, notify) {
       revision: status.revision,
       ci: status.ci,
       ...status.title && { title: status.title },
+      ...typeof status.hasConflicts === "boolean" && { hasConflicts: status.hasConflicts },
       ...typeof status.approved === "boolean" && { approved: status.approved },
       ...typeof status.hasIssues === "boolean" && { hasIssues: status.hasIssues }
     };

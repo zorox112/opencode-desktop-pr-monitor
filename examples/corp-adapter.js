@@ -33,6 +33,8 @@ export default {
       runID: text(r.runID) ? r.runID : undefined, // Например, «842.2» — вторая попытка запуска 842.
       state: map(r.state, { OPEN: "open", LANDED: "merged", ABANDONED: "closed" }),
       ci: map(r.ci, { QUEUED: "pending", RUNNING: "pending", SUCCESS: "passed", FAILURE: "failed" }),
+      // Только подтверждённый конфликт с целевой веткой, не запрет слияния по правилам.
+      hasConflicts: typeof r.hasConflicts === "boolean" ? r.hasConflicts : undefined,
       hasIssues: typeof r.hasIssues === "boolean" ? r.hasIssues : undefined,
       // Есть хотя бы один действующий апрув. Если СКВ не даёт этих данных, поле можно убрать.
       approved: typeof r.approved === "boolean" ? r.approved : undefined,
